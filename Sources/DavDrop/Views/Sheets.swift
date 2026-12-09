@@ -1,209 +1,167 @@
 import SwiftUI
 
-/// Cyberduck 风格「打开连接」弹窗（⌘O）：不强制填名称，粘贴完整 URL 自动拆分，默认匿名登录
+/// 弹窗底部大号次要按钮（高 34pt、宽 ≥ 84pt）
+private struct DialogSecondaryButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(DS.inkPrimary)
+                .frame(minWidth: 84, minHeight: 34)
+                .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isHovered ? DS.surfaceSubtle : DS.surfaceElevated)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(DS.hairlineStrong, lineWidth: 1)
+                )
+        }
+        .buttonStyle(TactileButtonStyle())
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// 弹窗底部大号主按钮（高 34pt、宽 ≥ 84pt）
+private struct DialogPrimaryButton: View {
+    let title: String
+    var isDisabled: Bool = false
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isDisabled ? DS.inkMuted : DS.primaryActionFg)
+                .frame(minWidth: 84, minHeight: 34)
+                .padding(.horizontal, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isDisabled ? DS.surfaceSubtle : DS.primaryActionBg.opacity(isHovered ? 0.86 : 1.0))
+                )
+        }
+        .buttonStyle(TactileButtonStyle())
+        .disabled(isDisabled)
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// 极简「打开连接」弹窗（⌘O）：只保留地址 + 匿名登录
 struct OpenConnectionSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
-    @State private var scheme: WebDAVScheme = .http
-    @State private var host: String = ""
-    @State private var portText: String = "80"
+    @State private var address: String = ""
     @State private var anonymous: Bool = true
     @State private var username: String = ""
     @State private var password: String = ""
-    @State private var saveToKeychain: Bool = true
-    @State private var showMoreOptions: Bool = false
-    @State private var initialPath: String = "/"
     @State private var validationError: String?
 
-    private var previewURL: String {
-        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanHost.isEmpty else { return "\(scheme.rawValue)://" }
-        let port = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? scheme.defaultPort
-        let hostPart = port == scheme.defaultPort ? cleanHost : "\(cleanHost):\(port)"
-        let pathPart = WebDAVClient.normalizeDirPath(initialPath)
-        return "\(scheme.rawValue)://\(hostPart)\(pathPart)"
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "network")
-                    .font(.title2)
-                    .foregroundStyle(Color.accentColor)
-                Text("打开连接")
-                    .font(.headline)
-            }
+        VStack(alignment: .leading, spacing: 16) {
+            Text("打开连接")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DS.inkPrimary)
 
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
-                GridRow {
-                    Text("协议")
-                        .foregroundStyle(.secondary)
-                        .gridColumnAlignment(.trailing)
-                    Picker("", selection: $scheme) {
-                        ForEach(WebDAVScheme.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
-                    }
-                    .labelsHidden()
-                    .onChange(of: scheme) { oldValue, newValue in
-                        if portText == "\(oldValue.defaultPort)" || portText.isEmpty {
-                            portText = "\(newValue.defaultPort)"
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("地址")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DS.inkSecondary)
+                    TextField("http://host:port/", text: $address)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13, design: .monospaced))
                 }
 
-                GridRow {
-                    Text("服务器")
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        TextField("例如：webdav.example.com（可直接粘贴完整地址）", text: $host)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: host) { _, newValue in
-                                autoParseIfFullURL(newValue)
-                            }
-                        Text("端口")
-                            .foregroundStyle(.secondary)
-                        TextField("80", text: $portText)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 64)
-                    }
-                }
-
-                GridRow {
-                    Text("URL")
-                        .foregroundStyle(.secondary)
-                    Text(previewURL)
-                        .font(.callout.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-
-                GridRow {
-                    Color.clear.frame(width: 1, height: 1)
-                    Toggle("匿名登录", isOn: $anonymous)
-                }
+                Toggle("匿名登录", isOn: $anonymous)
+                    .toggleStyle(.switch)
+                    .font(.system(size: 13, weight: .medium))
 
                 if !anonymous {
-                    GridRow {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("用户名")
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(DS.inkSecondary)
                         TextField("", text: $username)
                             .textFieldStyle(.roundedBorder)
                     }
 
-                    GridRow {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("密码")
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(DS.inkSecondary)
                         SecureField("", text: $password)
                             .textFieldStyle(.roundedBorder)
                     }
-
-                    GridRow {
-                        Color.clear.frame(width: 1, height: 1)
-                        Toggle("将密码保存到钥匙串", isOn: $saveToKeychain)
-                            .font(.callout)
-                    }
                 }
             }
-
-            DisclosureGroup("更多选项", isExpanded: $showMoreOptions) {
-                HStack(spacing: 10) {
-                    Text("初始路径")
-                        .foregroundStyle(.secondary)
-                    TextField("/", text: $initialPath)
-                        .textFieldStyle(.roundedBorder)
-                }
-                .padding(.top, 6)
-            }
-            .font(.callout)
 
             if let validationError {
                 Text(validationError)
-                    .font(.caption)
+                    .font(.system(size: 12))
                     .foregroundStyle(.red)
             }
 
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
-                Button("取消") { dismiss() }
+                DialogSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("连接") { connectNow() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                DialogPrimaryButton(
+                    title: "连接",
+                    isDisabled: address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ) {
+                    connectNow()
+                }
+                .keyboardShortcut(.defaultAction)
             }
+            .padding(.top, 4)
         }
-        .padding(18)
-        .frame(width: 470)
-    }
-
-    private func autoParseIfFullURL(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.contains("://") || trimmed.contains(":") || trimmed.contains("/") else { return }
-        guard let parsed = ServerProfile.parseURLString(trimmed) else { return }
-        scheme = parsed.scheme
-        host = parsed.host
-        portText = "\(parsed.port)"
-        if parsed.path != "/" {
-            initialPath = parsed.path
-            showMoreOptions = true
-        }
-        if let user = parsed.username, !user.isEmpty {
-            anonymous = false
-            username = user
-        }
+        .padding(20)
+        .frame(width: 380)
+        .background(DS.surfaceCanvas)
     }
 
     private func connectNow() {
-        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanHost.isEmpty else {
-            validationError = "请输入服务器地址"
+        guard let parsed = ServerProfile.parseURLString(address) else {
+            validationError = "地址格式无效"
             return
         }
-        let port = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? scheme.defaultPort
-        guard (1...65535).contains(port) else {
-            validationError = "端口号须在 1–65535 之间"
-            return
-        }
-        if !anonymous && username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            validationError = "请填写用户名，或勾选「匿名登录」"
+        let resolvedUser = anonymous ? "" : (username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (parsed.username ?? "") : username.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !anonymous && resolvedUser.isEmpty {
+            validationError = "请输入用户名"
             return
         }
 
         let profile = ServerProfile(
             nickname: "",
-            scheme: scheme,
-            host: cleanHost,
-            port: port,
-            initialPath: initialPath,
+            scheme: parsed.scheme,
+            host: parsed.host,
+            port: parsed.port,
+            initialPath: parsed.path,
             environment: .none,
-            username: anonymous ? "" : username.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: resolvedUser,
             useAuth: !anonymous
         )
         dismiss()
-        appState.connect(
-            to: profile,
-            password: anonymous ? "" : password,
-            savePasswordToKeychain: !anonymous && saveToKeychain
-        )
+        appState.connect(to: profile, password: anonymous ? "" : password, savePasswordToKeychain: !anonymous)
     }
 }
 
-/// Cyberduck 风格「新建 / 编辑书签」弹窗：昵称与环境色标均选填
+/// 极简「新建 / 编辑书签」弹窗：只保留地址、昵称、色标与匿名登录
 struct BookmarkEditorSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
     let editingBookmark: ServerProfile?
 
-    @State private var scheme: WebDAVScheme = .http
+    @State private var address: String = ""
     @State private var nickname: String = ""
-    @State private var host: String = ""
-    @State private var portText: String = "80"
-    @State private var initialPath: String = "/"
     @State private var environment: ServerEnvironment = .none
     @State private var anonymous: Bool = true
     @State private var username: String = ""
@@ -211,87 +169,59 @@ struct BookmarkEditorSheet: View {
     @State private var validationError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             Text(editingBookmark == nil ? "新建书签" : "编辑书签")
-                .font(.headline)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DS.inkPrimary)
 
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 10) {
-                GridRow {
-                    Text("协议")
-                        .foregroundStyle(.secondary)
-                        .gridColumnAlignment(.trailing)
-                    Picker("", selection: $scheme) {
-                        ForEach(WebDAVScheme.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
-                    }
-                    .labelsHidden()
-                    .onChange(of: scheme) { oldValue, newValue in
-                        if portText == "\(oldValue.defaultPort)" || portText.isEmpty {
-                            portText = "\(newValue.defaultPort)"
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("地址")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DS.inkSecondary)
+                    TextField("http://host:port/", text: $address)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13, design: .monospaced))
                 }
 
-                GridRow {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("昵称")
-                        .foregroundStyle(.secondary)
-                    TextField("选填，留空则显示服务器地址", text: $nickname)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DS.inkSecondary)
+                    TextField("选填", text: $nickname)
                         .textFieldStyle(.roundedBorder)
                 }
 
-                GridRow {
-                    Text("服务器")
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        TextField("例如：webdav.example.com（可粘贴完整地址）", text: $host)
-                            .textFieldStyle(.roundedBorder)
-                            .onChange(of: host) { _, newValue in
-                                autoParseIfFullURL(newValue)
-                            }
-                        Text("端口")
-                            .foregroundStyle(.secondary)
-                        TextField("80", text: $portText)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 64)
-                    }
+                HStack(spacing: 12) {
+                    Text("色标")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DS.inkSecondary)
+                    PillSegmentControl(
+                        options: ServerEnvironment.allCases,
+                        selection: $environment,
+                        label: \.shortLabel
+                    )
+                    Spacer()
                 }
 
-                GridRow {
-                    Text("路径")
-                        .foregroundStyle(.secondary)
-                    TextField("/", text: $initialPath)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                GridRow {
-                    Text("环境色标")
-                        .foregroundStyle(.secondary)
-                    Picker("", selection: $environment) {
-                        ForEach(ServerEnvironment.allCases) { env in
-                            Text(env.shortLabel).tag(env)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-
-                GridRow {
-                    Color.clear.frame(width: 1, height: 1)
-                    Toggle("匿名登录", isOn: $anonymous)
-                }
+                Toggle("匿名登录", isOn: $anonymous)
+                    .toggleStyle(.switch)
+                    .font(.system(size: 13, weight: .medium))
 
                 if !anonymous {
-                    GridRow {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("用户名")
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(DS.inkSecondary)
                         TextField("", text: $username)
                             .textFieldStyle(.roundedBorder)
                     }
-                    GridRow {
+
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("密码")
-                            .foregroundStyle(.secondary)
-                        SecureField("保存在系统钥匙串", text: $password)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(DS.inkSecondary)
+                        SecureField("", text: $password)
                             .textFieldStyle(.roundedBorder)
                     }
                 }
@@ -299,28 +229,31 @@ struct BookmarkEditorSheet: View {
 
             if let validationError {
                 Text(validationError)
-                    .font(.caption)
+                    .font(.system(size: 12))
                     .foregroundStyle(.red)
             }
 
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
-                Button("取消") { dismiss() }
+                DialogSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("保存") { save() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                DialogPrimaryButton(
+                    title: "保存",
+                    isDisabled: address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ) {
+                    save()
+                }
+                .keyboardShortcut(.defaultAction)
             }
+            .padding(.top, 4)
         }
-        .padding(18)
-        .frame(width: 470)
+        .padding(20)
+        .frame(width: 380)
+        .background(DS.surfaceCanvas)
         .onAppear {
             if let item = editingBookmark {
-                scheme = item.scheme
+                address = item.fullURLDisplay
                 nickname = item.nickname
-                host = item.host
-                portText = "\(item.port)"
-                initialPath = item.initialPath
                 environment = item.environment
                 anonymous = !item.useAuth
                 username = item.username
@@ -329,47 +262,26 @@ struct BookmarkEditorSheet: View {
         }
     }
 
-    private func autoParseIfFullURL(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.contains("://") || trimmed.contains(":") || trimmed.contains("/") else { return }
-        guard let parsed = ServerProfile.parseURLString(trimmed) else { return }
-        scheme = parsed.scheme
-        host = parsed.host
-        portText = "\(parsed.port)"
-        if parsed.path != "/" {
-            initialPath = parsed.path
-        }
-        if let user = parsed.username, !user.isEmpty {
-            anonymous = false
-            username = user
-        }
-    }
-
     private func save() {
-        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanHost.isEmpty else {
-            validationError = "请输入服务器地址"
+        guard let parsed = ServerProfile.parseURLString(address) else {
+            validationError = "地址格式无效"
             return
         }
-        let port = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? scheme.defaultPort
-        guard (1...65535).contains(port) else {
-            validationError = "端口号须在 1–65535 之间"
-            return
-        }
-        if !anonymous && username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            validationError = "请填写用户名，或勾选「匿名登录」"
+        let resolvedUser = anonymous ? "" : (username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (parsed.username ?? "") : username.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !anonymous && resolvedUser.isEmpty {
+            validationError = "请输入用户名"
             return
         }
 
         let profile = ServerProfile(
             id: editingBookmark?.id ?? UUID(),
             nickname: nickname.trimmingCharacters(in: .whitespacesAndNewlines),
-            scheme: scheme,
-            host: cleanHost,
-            port: port,
-            initialPath: initialPath,
+            scheme: parsed.scheme,
+            host: parsed.host,
+            port: parsed.port,
+            initialPath: parsed.path,
             environment: environment,
-            username: anonymous ? "" : username.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: resolvedUser,
             useAuth: !anonymous
         )
         appState.store.saveBookmark(profile, password: anonymous ? nil : password)
@@ -380,7 +292,7 @@ struct BookmarkEditorSheet: View {
     }
 }
 
-/// 新建远程文件夹弹窗
+/// 极简新建文件夹弹窗
 struct NewFolderSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -389,31 +301,39 @@ struct NewFolderSheet: View {
     @State private var folderName = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("新建文件夹")
-                .font(.headline)
-            Text("位置：\(parentPath)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("新建文件夹")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DS.inkPrimary)
+                Text(parentPath)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(DS.inkMuted)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
 
             TextField("文件夹名称", text: $folderName)
                 .textFieldStyle(.roundedBorder)
 
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
-                Button("取消") { dismiss() }
+                DialogSecondaryButton(title: "取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("创建") {
+                DialogPrimaryButton(
+                    title: "创建",
+                    isDisabled: folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || folderName.contains("/")
+                ) {
                     let target = folderName
                     dismiss()
                     Task { await appState.createFolder(named: target, in: parentPath) }
                 }
-                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || folderName.contains("/"))
             }
+            .padding(.top, 2)
         }
-        .padding(16)
-        .frame(width: 320)
+        .padding(20)
+        .frame(width: 340)
+        .background(DS.surfaceCanvas)
     }
 }

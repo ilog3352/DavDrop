@@ -20,7 +20,7 @@ struct OutlineFileTableView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .controlBackgroundColor
+        scrollView.backgroundColor = DS.nsCanvas
 
         let outlineView = DavOutlineView()
         outlineView.keyHandler = { [weak coordinator = context.coordinator] event in
@@ -30,45 +30,46 @@ struct OutlineFileTableView: NSViewRepresentable {
             coordinator?.cancelSpringLoadTimer()
         }
         outlineView.style = .plain
-        outlineView.usesAlternatingRowBackgroundColors = true
-        outlineView.rowHeight = 24
-        outlineView.intercellSpacing = NSSize(width: 8, height: 2)
+        outlineView.usesAlternatingRowBackgroundColors = false
+        outlineView.backgroundColor = DS.nsCanvas
+        outlineView.selectionHighlightStyle = .regular
+        outlineView.rowHeight = 34
+        outlineView.intercellSpacing = NSSize(width: 6, height: 0)
         outlineView.indentationPerLevel = 16
         outlineView.allowsMultipleSelection = true
         outlineView.allowsEmptySelection = true
         outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         outlineView.autosaveTableColumns = true
-        outlineView.autosaveName = "DavDropOutlineColumns"
+        outlineView.autosaveName = "DavDropOutlineColumnsV5"
 
         let nameCol = NSTableColumn(identifier: ColumnID.name)
-        nameCol.title = "名称"
-        nameCol.width = 330
-        nameCol.minWidth = 170
+        nameCol.headerCell = CleanTableHeaderCell(text: "名称", alignment: .left)
+        nameCol.width = 232
+        nameCol.minWidth = 135
         nameCol.resizingMask = [.autoresizingMask, .userResizingMask]
         nameCol.sortDescriptorPrototype = NSSortDescriptor(key: FileSortKey.name.rawValue, ascending: true)
 
         let sizeCol = NSTableColumn(identifier: ColumnID.size)
-        sizeCol.title = "大小"
-        sizeCol.width = 82
-        sizeCol.minWidth = 64
-        sizeCol.maxWidth = 150
+        sizeCol.headerCell = CleanTableHeaderCell(text: "大小", alignment: .right)
+        sizeCol.width = 62
+        sizeCol.minWidth = 48
+        sizeCol.maxWidth = 120
         sizeCol.resizingMask = .userResizingMask
-        sizeCol.headerCell.alignment = .right
         sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: FileSortKey.size.rawValue, ascending: true)
 
         let dateCol = NSTableColumn(identifier: ColumnID.date)
-        dateCol.title = "修改日期"
-        dateCol.width = 132
-        dateCol.minWidth = 110
-        dateCol.maxWidth = 220
+        dateCol.headerCell = CleanTableHeaderCell(text: "修改日期", alignment: .left)
+        dateCol.width = 118
+        dateCol.minWidth = 108
+        dateCol.maxWidth = 175
         dateCol.resizingMask = .userResizingMask
         dateCol.sortDescriptorPrototype = NSSortDescriptor(key: FileSortKey.date.rawValue, ascending: false)
 
         let kindCol = NSTableColumn(identifier: ColumnID.kind)
-        kindCol.title = "种类"
-        kindCol.width = 104
-        kindCol.minWidth = 76
-        kindCol.maxWidth = 200
+        kindCol.headerCell = CleanTableHeaderCell(text: "种类", alignment: .left)
+        kindCol.width = 62
+        kindCol.minWidth = 54
+        kindCol.maxWidth = 150
         kindCol.resizingMask = .userResizingMask
         kindCol.sortDescriptorPrototype = NSSortDescriptor(key: FileSortKey.kind.rawValue, ascending: true)
 
@@ -157,6 +158,142 @@ struct OutlineFileTableView: NSViewRepresentable {
         override func draggingEnded(_ sender: any NSDraggingInfo) {
             dragEndedHandler?()
             super.draggingEnded(sender)
+        }
+    }
+
+    /// 现代精致行视图（彻底告别刺眼亮蓝选中条：柔和浅冷灰圆角胶囊 + 细腻描边 + 左侧墨黑指示条 + 鼠标悬停微高亮）
+    final class CraftOutlineRowView: NSTableRowView {
+        private var isHovered = false {
+            didSet {
+                if oldValue != isHovered { needsDisplay = true }
+            }
+        }
+        private var trackingArea: NSTrackingArea?
+
+        /// 保持内部文字与图标始终为清晰深墨色，不被 AppKit 强行反白
+        override var interiorBackgroundStyle: NSView.BackgroundStyle {
+            .normal
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingArea {
+                removeTrackingArea(trackingArea)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            isHovered = true
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            isHovered = false
+        }
+
+        override func drawBackground(in dirtyRect: NSRect) {
+            DS.nsCanvas.setFill()
+            dirtyRect.fill()
+
+            // 未选中时的细腻悬停胶囊
+            if isHovered && !isSelected {
+                let insetRect = bounds.insetBy(dx: 8, dy: 2)
+                let path = NSBezierPath(roundedRect: insetRect, xRadius: 7, yRadius: 7)
+                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                let hoverColor = isDark
+                    ? NSColor(white: 1.0, alpha: 0.04)
+                    : NSColor(srgbRed: 0.965, green: 0.972, blue: 0.984, alpha: 1.0)
+                hoverColor.setFill()
+                path.fill()
+            }
+
+            // 极轻行间分隔线（Linear / Vercel 表格风格）
+            if !isSelected && !isHovered {
+                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                let lineColor = isDark
+                    ? NSColor(white: 1.0, alpha: 0.045)
+                    : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.045)
+                lineColor.setFill()
+                NSRect(x: 14, y: bounds.maxY - 1, width: max(0, bounds.width - 28), height: 1).fill()
+            }
+        }
+
+        override func drawSelection(in dirtyRect: NSRect) {
+            guard selectionHighlightStyle != .none else { return }
+            let insetRect = bounds.insetBy(dx: 8, dy: 2)
+            let path = NSBezierPath(roundedRect: insetRect, xRadius: 7, yRadius: 7)
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+            let fillColor = isDark
+                ? NSColor(srgbRed: 0.13, green: 0.15, blue: 0.19, alpha: 1.0)
+                : NSColor(srgbRed: 0.945, green: 0.955, blue: 0.975, alpha: 1.0)
+            let strokeColor = isDark
+                ? NSColor(white: 1.0, alpha: 0.12)
+                : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.11)
+            let accentColor = isDark
+                ? NSColor(srgbRed: 0.95, green: 0.95, blue: 0.97, alpha: 0.9)
+                : NSColor(srgbRed: 0.09, green: 0.09, blue: 0.11, alpha: 0.85)
+
+            fillColor.setFill()
+            path.fill()
+
+            strokeColor.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+
+            // 左侧精致竖向选中指示条
+            let barRect = NSRect(x: insetRect.minX + 3, y: insetRect.minY + 6, width: 2.5, height: max(4, insetRect.height - 12))
+            let barPath = NSBezierPath(roundedRect: barRect, xRadius: 1.25, yRadius: 1.25)
+            accentColor.setFill()
+            barPath.fill()
+        }
+    }
+
+    /// 现代无竖线表头单元格（去掉 AppKit 默认生硬的灰色竖条，保留原生点击排序）
+    final class CleanTableHeaderCell: NSTableHeaderCell {
+        convenience init(text: String, alignment: NSTextAlignment) {
+            self.init(textCell: text)
+            self.alignment = alignment
+            self.font = .systemFont(ofSize: 11.5, weight: .medium)
+        }
+
+        override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+            DS.nsHeaderBg.setFill()
+            cellFrame.fill()
+
+            // 仅保留底部 1px 细腻横线，不画生硬竖线
+            DS.nsBorder.setFill()
+            NSRect(x: cellFrame.minX, y: cellFrame.maxY - 1, width: cellFrame.width, height: 1).fill()
+
+            let titleRect = cellFrame.insetBy(dx: 10, dy: 4)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = alignment
+            paragraph.lineBreakMode = .byTruncatingTail
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                .foregroundColor: DS.nsInkMuted,
+                .paragraphStyle: paragraph,
+            ]
+            (stringValue as NSString).draw(in: titleRect, withAttributes: attrs)
+        }
+
+        override func drawSortIndicator(withFrame cellFrame: NSRect, in controlView: NSView, ascending: Bool, priority: Int) {
+            guard priority == 0 else { return }
+            let symbolName = ascending ? "chevron.up" : "chevron.down"
+            guard let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+            else { return }
+            let size = NSSize(width: 9, height: 9)
+            let x = alignment == .right ? cellFrame.minX + 6 : cellFrame.maxX - 16
+            let y = cellFrame.midY - size.height / 2
+            img.draw(in: NSRect(origin: NSPoint(x: x, y: y), size: size), from: .zero, operation: .sourceOver, fraction: 0.55)
         }
     }
 
@@ -348,7 +485,17 @@ struct OutlineFileTableView: NSViewRepresentable {
             return pbItem
         }
 
-        // MARK: NSOutlineViewDelegate（真实彩色图标与原地改名文本框）
+        // MARK: NSOutlineViewDelegate（Lucide 风格线性图标、现代行视图与原地改名）
+
+        func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+            let id = NSUserInterfaceItemIdentifier("CraftRowView")
+            if let reused = outlineView.makeView(withIdentifier: id, owner: self) as? CraftOutlineRowView {
+                return reused
+            }
+            let rowView = CraftOutlineRowView()
+            rowView.identifier = id
+            return rowView
+        }
 
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
             guard let colId = tableColumn?.identifier else { return nil }
@@ -412,31 +559,35 @@ struct OutlineFileTableView: NSViewRepresentable {
                     view.textField = textField
 
                     NSLayoutConstraint.activate([
-                        iconView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
+                        iconView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
                         iconView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                        iconView.widthAnchor.constraint(equalToConstant: 16),
-                        iconView.heightAnchor.constraint(equalToConstant: 16),
-                        textField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
-                        textField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+                        iconView.widthAnchor.constraint(equalToConstant: 17),
+                        iconView.heightAnchor.constraint(equalToConstant: 17),
+                        textField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
+                        textField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
                         textField.centerYAnchor.constraint(equalTo: view.centerYAnchor),
                     ])
                     return view
                 }()
-                cell.imageView?.image = FileIconCache.shared.icon(for: remote, size: 16)
+                cell.imageView?.image = FileIconCache.shared.icon(for: remote, size: 15)
                 cell.textField?.stringValue = remote.name
+                cell.textField?.textColor = DS.nsInkPrimary
+                cell.textField?.font = remote.isDirectory
+                    ? .systemFont(ofSize: 13, weight: .medium)
+                    : .systemFont(ofSize: 13, weight: .regular)
                 cell.textField?.isEditable = false
                 cell.textField?.delegate = self
                 cell.toolTip = remote.path
                 return cell
 
             case ColumnID.size:
-                return makeTextCell(in: outlineView, id: "SizeCell", text: remote.formattedSize, alignment: .right, monospacedDigits: true)
+                return makeTextCell(in: outlineView, id: "SizeCell", text: remote.formattedSize, alignment: .right, monospacedDigits: true, tertiary: false)
 
             case ColumnID.date:
-                return makeTextCell(in: outlineView, id: "DateCell", text: remote.formattedDate, alignment: .left, monospacedDigits: true)
+                return makeTextCell(in: outlineView, id: "DateCell", text: remote.formattedDate, alignment: .left, monospacedDigits: true, tertiary: false)
 
             case ColumnID.kind:
-                return makeTextCell(in: outlineView, id: "KindCell", text: FileIconCache.shared.kindDescription(for: remote), alignment: .left, monospacedDigits: false)
+                return makeTextCell(in: outlineView, id: "KindCell", text: FileIconCache.shared.kindDescription(for: remote), alignment: .left, monospacedDigits: false, tertiary: true)
 
             default:
                 return nil
@@ -448,7 +599,8 @@ struct OutlineFileTableView: NSViewRepresentable {
             id: String,
             text: String,
             alignment: NSTextAlignment,
-            monospacedDigits: Bool
+            monospacedDigits: Bool,
+            tertiary: Bool
         ) -> NSTableCellView {
             let identifier = NSUserInterfaceItemIdentifier(id)
             let cell = (outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView) ?? {
@@ -458,8 +610,8 @@ struct OutlineFileTableView: NSViewRepresentable {
                 label.translatesAutoresizingMaskIntoConstraints = false
                 label.font = monospacedDigits
                     ? .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-                    : .systemFont(ofSize: 12)
-                label.textColor = .secondaryLabelColor
+                    : .systemFont(ofSize: 11.5)
+                label.textColor = tertiary ? DS.nsInkMuted : DS.nsInkSecondary
                 label.alignment = alignment
                 label.lineBreakMode = .byTruncatingTail
                 view.addSubview(label)

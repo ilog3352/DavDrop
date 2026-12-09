@@ -70,32 +70,46 @@ for (px, filename) in sizes {
 
     let inset = s * 0.08
     let rect = NSRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let corner = s * 0.22
+    let corner = s * 0.225
     let bgPath = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
     let gradient = NSGradient(
-        starting: NSColor(calibratedRed: 0.12, green: 0.56, blue: 0.98, alpha: 1.0),
-        ending: NSColor(calibratedRed: 0.08, green: 0.34, blue: 0.84, alpha: 1.0)
+        starting: NSColor(calibratedRed: 0.09, green: 0.14, blue: 0.28, alpha: 1.0),
+        ending: NSColor(calibratedRed: 0.06, green: 0.44, blue: 0.88, alpha: 1.0)
     )!
-    gradient.draw(in: bgPath, angle: -90)
+    gradient.draw(in: bgPath, angle: 55)
 
-    // 底部托盘横线
-    NSColor.white.withAlphaComponent(0.92).setStroke()
+    // 顶部柔和玻璃高光层
+    NSGraphicsContext.saveGraphicsState()
+    bgPath.addClip()
+    let glowRect = NSRect(x: -s * 0.05, y: s * 0.45, width: s * 1.1, height: s * 0.7)
+    let glowPath = NSBezierPath(ovalIn: glowRect)
+    NSColor.white.withAlphaComponent(0.14).setFill()
+    glowPath.fill()
+    NSGraphicsContext.restoreGraphicsState()
+
+    // 细腻内描边
+    NSColor.white.withAlphaComponent(0.22).setStroke()
+    bgPath.lineWidth = max(1, s * 0.014)
+    bgPath.stroke()
+
+    // 底部柔和托盘弧线
+    NSColor.white.withAlphaComponent(0.95).setStroke()
     let tray = NSBezierPath()
-    tray.lineWidth = max(1.5, s * 0.068)
+    tray.lineWidth = max(1.5, s * 0.062)
     tray.lineCapStyle = .round
     tray.lineJoinStyle = .round
-    tray.move(to: NSPoint(x: s * 0.28, y: s * 0.34))
-    tray.line(to: NSPoint(x: s * 0.28, y: s * 0.26))
-    tray.line(to: NSPoint(x: s * 0.72, y: s * 0.26))
-    tray.line(to: NSPoint(x: s * 0.72, y: s * 0.34))
+    tray.move(to: NSPoint(x: s * 0.27, y: s * 0.34))
+    tray.line(to: NSPoint(x: s * 0.27, y: s * 0.26))
+    tray.line(to: NSPoint(x: s * 0.73, y: s * 0.26))
+    tray.line(to: NSPoint(x: s * 0.73, y: s * 0.34))
     tray.stroke()
 
-    // 向上箭头
+    // 向上传输箭头
     let arrow = NSBezierPath()
-    arrow.lineWidth = max(1.5, s * 0.078)
+    arrow.lineWidth = max(1.5, s * 0.072)
     arrow.lineCapStyle = .round
     arrow.lineJoinStyle = .round
-    arrow.move(to: NSPoint(x: s * 0.50, y: s * 0.37))
+    arrow.move(to: NSPoint(x: s * 0.50, y: s * 0.38))
     arrow.line(to: NSPoint(x: s * 0.50, y: s * 0.74))
     arrow.move(to: NSPoint(x: s * 0.34, y: s * 0.58))
     arrow.line(to: NSPoint(x: s * 0.50, y: s * 0.74))

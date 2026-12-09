@@ -35,8 +35,8 @@ struct SettingsView: View {
                 }
             }
 
-            Section("浏览器") {
-                Toggle("拖拽文件悬停在文件夹上时自动展开（Spring-Loaded）", isOn: Binding(
+            Section("浏览") {
+                Toggle("拖拽悬停自动展开文件夹", isOn: Binding(
                     get: { store.preferences.springLoadedFolders },
                     set: { value in
                         store.preferences.springLoadedFolders = value
@@ -45,9 +45,9 @@ struct SettingsView: View {
                 ))
             }
 
-            Section("自动忽略的文件名") {
+            Section("忽略文件") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("每行一条，支持前缀或后缀 * 通配符")
+                    Text("每行一条，支持 * 通配")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     TextEditor(text: $ignoreText)

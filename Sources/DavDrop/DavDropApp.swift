@@ -31,10 +31,10 @@ struct DavDropApp: App {
     var body: some Scene {
         WindowGroup("DavDrop") {
             WindowSessionRoot(store: bookmarkStore)
-                .frame(minWidth: 600, minHeight: 380)
+                .frame(minWidth: 480, minHeight: 380)
         }
-        .defaultSize(width: 780, height: 520)
-        .windowToolbarStyle(.unified)
+        .defaultSize(width: 525, height: 615)
+        .windowStyle(.hiddenTitleBar)
         .commands {
             DavDropMenuCommands()
         }
@@ -45,7 +45,7 @@ struct DavDropApp: App {
     }
 }
 
-/// 每个独立浏览器窗口拥有各自的 AppState 会话，共享全局 BookmarkStore
+/// 每个独立窗口拥有各自会话，共享全局书签/历史/设置
 private struct WindowSessionRoot: View {
     @State private var session: AppState
 

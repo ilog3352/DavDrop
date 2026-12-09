@@ -2,25 +2,10 @@ import AppKit
 import Foundation
 import Observation
 
-/// 窗口主模式：书签/历史 vs 远程目录浏览
+/// 窗口主模式：书签 vs 远程目录
 enum MainViewMode: Equatable, Sendable {
     case bookmarks
     case browser
-}
-
-/// 书签页子标签：书签 vs 历史记录（对齐 Cyberduck）
-enum BookmarkTab: String, CaseIterable, Identifiable, Sendable {
-    case bookmarks
-    case history
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .bookmarks: return "书签"
-        case .history: return "历史记录"
-        }
-    }
 }
 
 /// 单个浏览器窗口的独立会话状态（支持 ⌘N 多窗口各自连接不同服务器）
@@ -31,7 +16,6 @@ final class AppState {
 
     // MARK: - 视图与连接状态
     var viewMode: MainViewMode = .bookmarks
-    var bookmarkTab: BookmarkTab = .bookmarks
     var connectedServer: ServerProfile?
     private var transientPassword: String = ""
 
