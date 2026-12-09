@@ -109,6 +109,15 @@ final class BookmarkStore {
         persist()
     }
 
+    /// 撤销删除：书签放回原位置，并恢复删除前的钥匙串密码
+    func restoreBookmark(_ profile: ServerProfile, at index: Int, password: String?) {
+        bookmarks.insert(profile, at: min(index, bookmarks.count))
+        if let password {
+            KeychainStore.savePassword(password, for: profile.id)
+        }
+        persist()
+    }
+
     /// 每次成功发起连接时记录到历史记录（自动去重并保留最近 20 条）
     func recordHistory(_ profile: ServerProfile, password: String?) {
         var entry = profile

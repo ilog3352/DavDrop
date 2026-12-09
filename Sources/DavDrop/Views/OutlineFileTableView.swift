@@ -33,7 +33,7 @@ struct OutlineFileTableView: NSViewRepresentable {
         outlineView.usesAlternatingRowBackgroundColors = false
         outlineView.backgroundColor = DS.nsCanvas
         outlineView.selectionHighlightStyle = .regular
-        outlineView.rowHeight = 34
+        outlineView.rowHeight = 24
         outlineView.intercellSpacing = NSSize(width: 6, height: 0)
         outlineView.indentationPerLevel = 16
         outlineView.allowsMultipleSelection = true
@@ -161,7 +161,7 @@ struct OutlineFileTableView: NSViewRepresentable {
         }
     }
 
-    /// 现代精致行视图（彻底告别刺眼亮蓝选中条：柔和浅冷灰圆角胶囊 + 细腻描边 + 左侧墨黑指示条 + 鼠标悬停微高亮）
+    /// 行视图：选中使用系统强调色（窗口失焦时自动变灰），连续多选连成一片；未选中时保留悬停微高亮
     final class CraftOutlineRowView: NSTableRowView {
         private var isHovered = false {
             didSet {
@@ -169,11 +169,6 @@ struct OutlineFileTableView: NSViewRepresentable {
             }
         }
         private var trackingArea: NSTrackingArea?
-
-        /// 保持内部文字与图标始终为清晰深墨色，不被 AppKit 强行反白
-        override var interiorBackgroundStyle: NSView.BackgroundStyle {
-            .normal
-        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -227,32 +222,10 @@ struct OutlineFileTableView: NSViewRepresentable {
 
         override func drawSelection(in dirtyRect: NSRect) {
             guard selectionHighlightStyle != .none else { return }
-            let insetRect = bounds.insetBy(dx: 8, dy: 2)
-            let path = NSBezierPath(roundedRect: insetRect, xRadius: 7, yRadius: 7)
-            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-
-            let fillColor = isDark
-                ? NSColor(srgbRed: 0.13, green: 0.15, blue: 0.19, alpha: 1.0)
-                : NSColor(srgbRed: 0.945, green: 0.955, blue: 0.975, alpha: 1.0)
-            let strokeColor = isDark
-                ? NSColor(white: 1.0, alpha: 0.12)
-                : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.11)
-            let accentColor = isDark
-                ? NSColor(srgbRed: 0.95, green: 0.95, blue: 0.97, alpha: 0.9)
-                : NSColor(srgbRed: 0.09, green: 0.09, blue: 0.11, alpha: 0.85)
-
-            fillColor.setFill()
-            path.fill()
-
-            strokeColor.setStroke()
-            path.lineWidth = 1
-            path.stroke()
-
-            // 左侧精致竖向选中指示条
-            let barRect = NSRect(x: insetRect.minX + 3, y: insetRect.minY + 6, width: 2.5, height: max(4, insetRect.height - 12))
-            let barPath = NSBezierPath(roundedRect: barRect, xRadius: 1.25, yRadius: 1.25)
-            accentColor.setFill()
-            barPath.fill()
+            // 与访达一致：活跃窗口用系统强调色，失焦时用系统灰色
+            let color: NSColor = isEmphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor
+            color.setFill()
+            bounds.fill()
         }
     }
 
@@ -569,12 +542,26 @@ struct OutlineFileTableView: NSViewRepresentable {
                     ])
                     return view
                 }()
-                cell.imageView?.image = FileIconCache.shared.icon(for: remote, size: 15)
-                cell.textField?.stringValue = remote.name
-                cell.textField?.textColor = DS.nsInkPrimary
-                cell.textField?.font = remote.isDirectory
+                cell.imageView?.image = FileIconCache.shared.icon(for: remote, size: 16)
+                let nameFont: NSFont = remote.isDirectory
                     ? .systemFont(ofSize: 13, weight: .medium)
                     : .systemFont(ofSize: 13, weight: .regular)
+                cell.textField?.font = nameFont
+                cell.textField?.textColor = .labelColor
+                if lastSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    cell.textField?.stringValue = remote.name
+                } else {
+                    // 筛选结果是扁平列表，名称后用灰字标出所在文件夹，方便区分同名文件
+                    let text = NSMutableAttributedString(
+                        string: remote.name,
+                        attributes: [.foregroundColor: NSColor.labelColor, .font: nameFont]
+                    )
+                    text.append(NSAttributedString(
+                        string: "  " + remote.parentPath,
+                        attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 11.5)]
+                    ))
+                    cell.textField?.attributedStringValue = text
+                }
                 cell.textField?.isEditable = false
                 cell.textField?.delegate = self
                 cell.toolTip = remote.path
@@ -611,7 +598,7 @@ struct OutlineFileTableView: NSViewRepresentable {
                 label.font = monospacedDigits
                     ? .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
                     : .systemFont(ofSize: 11.5)
-                label.textColor = tertiary ? DS.nsInkMuted : DS.nsInkSecondary
+                label.textColor = tertiary ? .tertiaryLabelColor : .secondaryLabelColor
                 label.alignment = alignment
                 label.lineBreakMode = .byTruncatingTail
                 view.addSubview(label)
@@ -668,6 +655,8 @@ struct OutlineFileTableView: NSViewRepresentable {
             else { return }
 
             inlineRenamingItem = node.item
+            // 筛选状态下单元格带有灰色路径，编辑前恢复为纯文件名
+            textField.stringValue = node.item.name
             textField.isEditable = true
             textField.isBordered = true
             textField.drawsBackground = true

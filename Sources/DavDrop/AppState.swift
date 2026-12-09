@@ -8,6 +8,19 @@ enum MainViewMode: Equatable, Sendable {
     case browser
 }
 
+/// 底部浮动提示：成功提示自动消失；失败提示为红色并常驻，需手动关闭；可附带一个操作按钮（如「撤销」）
+struct ToastMessage: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    var isError = false
+    var actionTitle: String?
+    var action: (@MainActor () -> Void)?
+
+    static func == (lhs: ToastMessage, rhs: ToastMessage) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
 /// 单个浏览器窗口的独立会话状态（支持 ⌘N 多窗口各自连接不同服务器）
 @MainActor
 @Observable
@@ -33,8 +46,11 @@ final class AppState {
     var uploadMode: UploadMode = .direct
 
     var isLoading: Bool = false
+    /// 目录加载失败（整页「连接失败」）
     var errorMessage: String?
-    var toastMessage: String?
+    /// 新建文件夹、删除等操作失败：列表上方的可关闭红色横条，不遮挡文件列表
+    var operationError: String?
+    var toast: ToastMessage?
 
     // MARK: - 传输队列状态
     var batches: [TransferBatch] = []
@@ -50,6 +66,8 @@ final class AppState {
     var newFolderTargetPath: String = "/"
     var pendingDeleteItems: [RemoteItem] = []
     var showDeleteConfirm: Bool = false
+    /// 服务器返回 401/403 时弹出的登录框
+    var showLoginSheet: Bool = false
 
     private let client = WebDAVClient()
 
@@ -94,15 +112,28 @@ final class AppState {
         return KeychainStore.loadPassword(for: server.id)
     }
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, actionTitle: String? = nil, action: (@MainActor () -> Void)? = nil) {
         toastTask?.cancel()
-        toastMessage = message
+        toast = ToastMessage(text: message, actionTitle: actionTitle, action: action)
+        // 带「撤销」等操作的提示多停留一会，给用户反应时间
+        let seconds: Double = action == nil ? 2.2 : 5
         toastTask = Task {
-            try? await Task.sleep(for: .seconds(2.2))
+            try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled {
-                toastMessage = nil
+                toast = nil
             }
         }
+    }
+
+    /// 失败提示不自动消失，避免用户还没看清就没了
+    func showError(_ message: String) {
+        toastTask?.cancel()
+        toast = ToastMessage(text: message, isError: true)
+    }
+
+    func dismissToast() {
+        toastTask?.cancel()
+        toast = nil
     }
 
     // MARK: - 连接、快速连接与断开
@@ -124,6 +155,7 @@ final class AppState {
             loadingPaths.removeAll()
             selectedItems.removeAll()
             searchText = ""
+            operationError = nil
             treeRevision &+= 1
         }
 
@@ -133,7 +165,7 @@ final class AppState {
 
     func quickConnect(urlString: String) {
         guard let parsed = ServerProfile.parseURLString(urlString) else {
-            showToast("地址格式无效，请输入如 http://host:port/")
+            showError("地址格式无效，请输入如 http://host:port/")
             return
         }
         // 如果已有匹配书签，直接复用书签配置与已存凭证
@@ -168,8 +200,30 @@ final class AppState {
         loadingPaths.removeAll()
         selectedItems.removeAll()
         errorMessage = nil
+        operationError = nil
         viewMode = .bookmarks
         treeRevision &+= 1
+    }
+
+    /// 登录框提交：用新账号密码重连；勾选保存时写入钥匙串，若当前连接来自书签则同步更新书签的账号密码
+    func login(username: String, password: String, saveToKeychain: Bool) {
+        guard var profile = connectedServer else { return }
+        profile.useAuth = true
+        profile.username = username
+        if saveToKeychain, store.bookmarks.contains(where: { $0.id == profile.id }) {
+            store.saveBookmark(profile, password: password)
+        }
+        connect(to: profile, password: password, savePasswordToKeychain: saveToKeychain)
+    }
+
+    /// 删除书签后给出可撤销提示，撤销时放回原位置并恢复钥匙串密码
+    func deleteBookmark(_ bookmark: ServerProfile) {
+        guard let index = store.bookmarks.firstIndex(where: { $0.id == bookmark.id }) else { return }
+        let password = bookmark.useAuth ? KeychainStore.loadPassword(for: bookmark.id) : nil
+        store.deleteBookmark(bookmark)
+        showToast("已删除书签「\(bookmark.displayName)」", actionTitle: "撤销") { [weak self] in
+            self?.store.restoreBookmark(bookmark, at: index, password: password)
+        }
     }
 
     func bookmarkCurrentConnection() {
@@ -288,7 +342,7 @@ final class AppState {
                 errorMessage = error.localizedDescription
             } else {
                 expandedPaths.remove(normalized)
-                showToast("展开失败：\(error.localizedDescription)")
+                showError("展开失败：\(error.localizedDescription)")
             }
             treeRevision &+= 1
         }
@@ -342,6 +396,10 @@ final class AppState {
             childrenByPath.removeValue(forKey: rootPath)
             isLoading = false
             treeRevision &+= 1
+            // 账号密码不对或缺失时直接弹登录框，不必回书签页重新编辑
+            if case WebDAVError.httpStatus(_, _, let statusCode) = error, statusCode == 401 || statusCode == 403 {
+                showLoginSheet = true
+            }
         }
     }
 
@@ -366,7 +424,7 @@ final class AppState {
             showToast("已新建文件夹：\(name)")
             await loadChildren(for: parent)
         } catch {
-            errorMessage = error.localizedDescription
+            operationError = "新建文件夹失败：\(error.localizedDescription)"
         }
     }
 
@@ -394,7 +452,7 @@ final class AppState {
             showToast("已重命名为：\(newName)")
             await loadChildren(for: parent)
         } catch {
-            showToast("重命名失败：\(error.localizedDescription)")
+            showError("重命名失败：\(error.localizedDescription)")
             treeRevision &+= 1
         }
     }
@@ -454,7 +512,7 @@ final class AppState {
                 await loadChildren(for: dir)
             }
         } else if let lastError {
-            showToast((isCopy ? "复制失败：" : "移动失败：") + lastError)
+            showError((isCopy ? "复制失败：" : "移动失败：") + lastError)
         }
     }
 
@@ -501,7 +559,7 @@ final class AppState {
         if failed.isEmpty {
             showToast("已删除 \(targets.count) 项")
         } else {
-            errorMessage = "部分删除失败：\n" + failed.joined(separator: "\n")
+            operationError = "部分删除失败：\n" + failed.joined(separator: "\n")
         }
         for parent in affectedParents {
             await loadChildren(for: parent)

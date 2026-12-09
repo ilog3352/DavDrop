@@ -33,7 +33,7 @@ struct DavDropApp: App {
             WindowSessionRoot(store: bookmarkStore)
                 .frame(minWidth: 480, minHeight: 380)
         }
-        .defaultSize(width: 525, height: 615)
+        .defaultSize(width: 780, height: 520)
         .windowStyle(.hiddenTitleBar)
         .commands {
             DavDropMenuCommands()

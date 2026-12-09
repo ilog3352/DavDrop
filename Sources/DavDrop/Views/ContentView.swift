@@ -5,12 +5,19 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openSettings) private var openSettings
 
-    @State private var quickConnectText: String = ""
-    @State private var showQuickDropdown: Bool = false
+    /// 书签页唯一输入框：既筛选书签，也可粘贴地址回车直接连接
+    @State private var bookmarkQuery: String = ""
+    /// 书签页键盘选中项（↑↓ 移动，↩︎ 连接，⌘⌫ 删除）
+    @State private var selectedBookmarkID: UUID?
     @State private var showServerPopover: Bool = false
     @FocusState private var isQuickConnectFocused: Bool
     @FocusState private var isSearchFocused: Bool
+
+    private var isBookmarksMode: Bool {
+        appState.viewMode == .bookmarks || appState.connectedServer == nil
+    }
 
     var body: some View {
         @Bindable var state = appState
@@ -29,26 +36,15 @@ struct ContentView: View {
                     .frame(height: 1)
             }
 
-            ZStack(alignment: .top) {
-                if appState.viewMode == .bookmarks || appState.connectedServer == nil {
-                    BookmarksCanvasView()
-                } else {
-                    BrowserCanvasView()
-                }
-
-                // 点击/聚焦快速连接输入框时浮出的历史记录与书签下拉面板
-                if showQuickDropdown && (appState.viewMode == .bookmarks || appState.connectedServer == nil) {
-                    Color.black.opacity(0.001)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            closeQuickDropdown()
-                        }
-
-                    quickConnectDropdownPanel
-                        .padding(.horizontal, 14)
-                        .padding(.top, 4)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+            if isBookmarksMode {
+                BookmarksCanvasView(
+                    bookmarks: visibleBookmarks,
+                    history: visibleHistory,
+                    isFiltering: !trimmedQuery.isEmpty,
+                    selectedID: $selectedBookmarkID
+                )
+            } else {
+                BrowserCanvasView()
             }
 
             Rectangle()
@@ -59,39 +55,39 @@ struct ContentView: View {
         }
         .background(DS.surfaceCanvas)
         .ignoresSafeArea(.container, edges: .top)
+        .navigationTitle(windowTitle)
         .overlay(alignment: .bottom) {
-            if let toast = appState.toastMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(DS.accentIndigo)
-                    Text(toast)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(DS.inkPrimary)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(DS.surfaceElevated, in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.hairlineStrong, lineWidth: 1))
-                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
-                .padding(.bottom, appState.isTransferExpanded ? 196 : 42)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            if let toast = appState.toast {
+                toastView(toast)
+                    .padding(.bottom, appState.isTransferExpanded ? 196 : 42)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: appState.toastMessage)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: showQuickDropdown)
-        .onChange(of: isQuickConnectFocused) { _, focused in
-            if focused && !mergedQuickOptions.isEmpty {
-                showQuickDropdown = true
-            }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: appState.toast)
+        .onChange(of: bookmarkQuery) { _, _ in
+            // 输入变化后回车默认连接第一条匹配，清掉旧的键盘选中
+            selectedBookmarkID = nil
         }
         .background {
             Button("") {
-                isSearchFocused = true
+                if isBookmarksMode {
+                    isQuickConnectFocused = true
+                } else {
+                    isSearchFocused = true
+                }
             }
             .keyboardShortcut("f", modifiers: [.command])
             .opacity(0)
             .frame(width: 0, height: 0)
+
+            if isBookmarksMode, let selected = selectedProfile {
+                Button("") {
+                    deleteFromBookmarksPage(selected)
+                }
+                .keyboardShortcut(.delete, modifiers: [.command])
+                .opacity(0)
+                .frame(width: 0, height: 0)
+            }
         }
         .sheet(isPresented: $state.showOpenConnectionSheet) {
             OpenConnectionSheet()
@@ -101,6 +97,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $state.showNewFolderSheet) {
             NewFolderSheet(parentPath: appState.newFolderTargetPath)
+        }
+        .sheet(isPresented: $state.showLoginSheet) {
+            LoginSheet()
         }
         .alert("确认删除？", isPresented: $state.showDeleteConfirm) {
             Button("取消", role: .cancel) {
@@ -120,51 +119,125 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 合并后的快速连接下拉选项（历史优先 + 书签去重 + 输入实时过滤）
-
-    private struct QuickOption: Identifiable {
-        let profile: ServerProfile
-        let isBookmarked: Bool
-        let isHistory: Bool
-        var id: String { profile.connectionSignature }
+    /// 窗口标题：浏览时显示「服务器名 — 当前路径」，便于在调度中心与「窗口」菜单里区分多个窗口
+    private var windowTitle: String {
+        guard !isBookmarksMode, let server = appState.connectedServer else { return "DavDrop" }
+        return "\(server.displayName) — \(appState.currentPath)"
     }
 
-    private var mergedQuickOptions: [QuickOption] {
-        let bookmarkSigs = Set(appState.store.bookmarks.map(\.connectionSignature))
-        var seen = Set<String>()
-        var result: [QuickOption] = []
+    // MARK: - 底部浮动提示
 
-        // 先放最近连接过的历史记录（若已存书签则带上书签标签）
-        for item in appState.store.history {
-            let sig = item.connectionSignature
-            if seen.insert(sig).inserted {
-                let matchedBookmark = appState.store.bookmarks.first { $0.connectionSignature == sig }
-                result.append(QuickOption(
-                    profile: matchedBookmark ?? item,
-                    isBookmarked: bookmarkSigs.contains(sig),
-                    isHistory: true
-                ))
+    private func toastView(_ toast: ToastMessage) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: toast.isError ? "xmark.octagon.fill" : "checkmark.circle.fill")
+                .font(.system(size: 12.5))
+                .foregroundStyle(toast.isError ? Color.red : Color.green)
+            Text(toast.text)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(DS.inkPrimary)
+                .lineLimit(3)
+            if let title = toast.actionTitle, let action = toast.action {
+                Button(title) {
+                    appState.dismissToast()
+                    action()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            }
+            if toast.isError {
+                Button {
+                    appState.dismissToast()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DS.inkMuted)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("关闭")
             }
         }
-        // 再补充尚未在历史里的书签
-        for item in appState.store.bookmarks {
-            let sig = item.connectionSignature
-            if seen.insert(sig).inserted {
-                result.append(QuickOption(profile: item, isBookmarked: true, isHistory: false))
-            }
-        }
-
-        let keyword = quickConnectText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !keyword.isEmpty else { return result }
-        return result.filter {
-            $0.profile.displayName.lowercased().contains(keyword)
-                || $0.profile.fullURLDisplay.lowercased().contains(keyword)
-        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(DS.surfaceElevated, in: Capsule())
+        .overlay(Capsule().strokeBorder(toast.isError ? Color.red.opacity(0.35) : DS.hairlineStrong, lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .padding(.horizontal, 16)
     }
 
-    private func closeQuickDropdown() {
-        showQuickDropdown = false
-        isQuickConnectFocused = false
+    // MARK: - 书签页筛选、回车连接与键盘选择
+
+    private var trimmedQuery: String {
+        bookmarkQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matches(_ profile: ServerProfile) -> Bool {
+        let keyword = trimmedQuery.lowercased()
+        guard !keyword.isEmpty else { return true }
+        return profile.displayName.lowercased().contains(keyword)
+            || profile.fullURLDisplay.lowercased().contains(keyword)
+            || profile.username.lowercased().contains(keyword)
+    }
+
+    private var visibleBookmarks: [ServerProfile] {
+        appState.store.bookmarks.filter(matches)
+    }
+
+    /// 未收藏的最近连接，附在书签下方
+    private var visibleHistory: [ServerProfile] {
+        let sigs = Set(appState.store.bookmarks.map(\.connectionSignature))
+        return appState.store.history.filter { !sigs.contains($0.connectionSignature) && matches($0) }
+    }
+
+    /// 与列表显示顺序一致，供 ↑↓ 选择
+    private var visibleProfiles: [ServerProfile] {
+        visibleBookmarks + visibleHistory
+    }
+
+    private var selectedProfile: ServerProfile? {
+        visibleProfiles.first { $0.id == selectedBookmarkID }
+    }
+
+    /// 回车时连接的目标：键盘选中项优先，其次第一条匹配
+    private var enterTarget: ServerProfile? {
+        selectedProfile ?? (trimmedQuery.isEmpty ? nil : visibleProfiles.first)
+    }
+
+    /// 输入框右侧的「↩︎ 连接「…」」提示文字
+    private var enterHint: String? {
+        if let target = enterTarget { return target.displayName }
+        return trimmedQuery.isEmpty ? nil : trimmedQuery
+    }
+
+    private func submitBookmarkQuery() {
+        if let target = enterTarget {
+            appState.connect(to: target)
+        } else if !trimmedQuery.isEmpty {
+            appState.quickConnect(urlString: trimmedQuery)
+        } else {
+            return
+        }
+        bookmarkQuery = ""
+    }
+
+    private func moveSelection(by offset: Int) {
+        let list = visibleProfiles
+        guard !list.isEmpty else { return }
+        let current = list.firstIndex { $0.id == selectedBookmarkID } ?? (offset > 0 ? -1 : list.count)
+        let next = min(max(current + offset, 0), list.count - 1)
+        selectedBookmarkID = list[next].id
+    }
+
+    /// 书签删除可撤销；未收藏的最近连接直接移除
+    private func deleteFromBookmarksPage(_ profile: ServerProfile) {
+        if appState.store.bookmarks.contains(where: { $0.id == profile.id }) {
+            appState.deleteBookmark(profile)
+        } else {
+            appState.store.removeHistoryItem(profile)
+        }
+        selectedBookmarkID = nil
     }
 
     // MARK: - 第一层顶栏
@@ -174,7 +247,7 @@ struct ContentView: View {
             Color.clear
                 .frame(width: 76, height: 1)
 
-            if appState.viewMode == .bookmarks || appState.connectedServer == nil {
+            if isBookmarksMode {
                 Text("书签")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(DS.inkPrimary)
@@ -186,7 +259,6 @@ struct ContentView: View {
                         trailingImage: "chevron.right",
                         help: "返回 \(activeServer.displayName) (⌘B)"
                     ) {
-                        closeQuickDropdown()
                         appState.viewMode = .browser
                     }
                 }
@@ -199,7 +271,6 @@ struct ContentView: View {
                         title: "连接",
                         help: "打开连接 (⌘O)"
                     ) {
-                        closeQuickDropdown()
                         appState.showOpenConnectionSheet = true
                     }
 
@@ -208,14 +279,13 @@ struct ContentView: View {
                         title: "书签",
                         help: "新建书签"
                     ) {
-                        closeQuickDropdown()
                         appState.editingBookmark = nil
                         appState.showBookmarkEditor = true
                     }
                 }
             } else if let server = appState.connectedServer {
                 ChromeIconButton(
-                    systemImage: "chevron.left",
+                    systemImage: "books.vertical",
                     help: "书签 (⌘B)"
                 ) {
                     appState.viewMode = .bookmarks
@@ -266,6 +336,8 @@ struct ContentView: View {
                         appState.openUploadPicker()
                     }
 
+                    uploadModeMenu
+
                     ChromeIconButton(
                         systemImage: "arrow.down.to.line",
                         isDisabled: appState.selectedItems.isEmpty,
@@ -279,16 +351,6 @@ struct ContentView: View {
                         help: "新建文件夹 (⇧⌘N)"
                     ) {
                         appState.presentNewFolderSheet()
-                    }
-
-                    ChromeIconButton(
-                        systemImage: appState.uploadMode == .safeReplace ? "shield.lefthalf.filled" : "shield",
-                        tint: appState.uploadMode == .safeReplace ? .orange : DS.inkPrimary,
-                        isActive: appState.uploadMode == .safeReplace,
-                        help: appState.uploadMode.label
-                    ) {
-                        appState.uploadMode = appState.uploadMode == .direct ? .safeReplace : .direct
-                        appState.showToast(appState.uploadMode.label)
                     }
 
                     ChromeIconButton(
@@ -306,68 +368,98 @@ struct ContentView: View {
         .background(DS.surfaceChrome)
     }
 
-    // MARK: - 第二层上下文条（快速连接下拉框 + 筛选 / 面包屑 + 筛选）
+    /// 上传按钮旁的上传方式菜单：当前方式直接写在按钮上，安全替换时显示橙色
+    private var uploadModeMenu: some View {
+        let isSafe = appState.uploadMode == .safeReplace
+        return Menu {
+            Section("上传方式") {
+                ForEach(UploadMode.allCases) { mode in
+                    Toggle(isOn: Binding(
+                        get: { appState.uploadMode == mode },
+                        set: { if $0 { appState.uploadMode = mode } }
+                    )) {
+                        Text(mode.label)
+                        Text(mode.helpText)
+                    }
+                }
+            }
+            Divider()
+            Button("修改默认方式…") {
+                openSettings()
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(appState.uploadMode.label)
+                    .font(.system(size: 12, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+            .foregroundStyle(isSafe ? Color.orange : DS.inkSecondary)
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                isSafe ? Color.orange.opacity(0.12) : Color.clear,
+                in: RoundedRectangle(cornerRadius: DS.radiusSmall, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: DS.radiusSmall, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("上传方式：\(appState.uploadMode.helpText)")
+    }
+
+    // MARK: - 第二层上下文条（书签搜索兼地址栏 / 面包屑 + 文件筛选）
 
     private var secondaryContextRow: some View {
         HStack(spacing: 8) {
-            if appState.viewMode == .bookmarks || appState.connectedServer == nil {
-                // 带历史记录下拉选项的快速连接框
+            if isBookmarksMode {
                 HStack(spacing: 7) {
-                    Image(systemName: "bolt.horizontal.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DS.accentIndigo)
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(DS.inkMuted)
 
-                    TextField("输入地址回车连接", text: $quickConnectText)
+                    TextField("搜索书签，或粘贴地址回车连接", text: $bookmarkQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .foregroundStyle(DS.inkPrimary)
                         .focused($isQuickConnectFocused)
-                        .onSubmit {
-                            let url = quickConnectText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !url.isEmpty else { return }
-                            closeQuickDropdown()
-                            appState.quickConnect(urlString: url)
+                        .onSubmit { submitBookmarkQuery() }
+                        .onKeyPress(.upArrow) {
+                            moveSelection(by: -1)
+                            return .handled
+                        }
+                        .onKeyPress(.downArrow) {
+                            moveSelection(by: 1)
+                            return .handled
                         }
                         .onExitCommand {
-                            closeQuickDropdown()
+                            bookmarkQuery = ""
+                            selectedBookmarkID = nil
                         }
 
-                    if !quickConnectText.isEmpty {
+                    if let hint = enterHint {
+                        Text("↩︎ 连接「\(hint)」")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(DS.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(DS.surfaceSubtle, in: Capsule())
+                            .layoutPriority(-1)
+                    }
+
+                    if !bookmarkQuery.isEmpty {
                         Button {
-                            quickConnectText = ""
+                            bookmarkQuery = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(DS.inkMuted)
                         }
                         .buttonStyle(.plain)
-
-                        Button {
-                            closeQuickDropdown()
-                            appState.quickConnect(urlString: quickConnectText)
-                        } label: {
-                            Text("连接")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DS.primaryActionFg)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(DS.primaryActionBg, in: Capsule())
-                        }
-                        .buttonStyle(TactileButtonStyle())
-                    }
-
-                    if !mergedQuickOptions.isEmpty {
-                        Button {
-                            showQuickDropdown.toggle()
-                        } label: {
-                            Image(systemName: showQuickDropdown ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(DS.inkMuted)
-                                .frame(width: 20, height: 22)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("历史记录与书签")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -376,11 +468,12 @@ struct ContentView: View {
                 .background(DS.surfaceField, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isQuickConnectFocused || showQuickDropdown ? DS.accentIndigo.opacity(0.45) : DS.hairlineStrong, lineWidth: 1)
+                        .strokeBorder(isQuickConnectFocused ? DS.accentIndigo.opacity(0.45) : DS.hairlineStrong, lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(0.025), radius: 2, y: 1)
-
-                searchFieldPill(placeholder: "筛选", width: 120)
+                .onAppear {
+                    isQuickConnectFocused = true
+                }
             } else {
                 HStack(spacing: 6) {
                     Button {
@@ -429,84 +522,13 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                searchFieldPill(placeholder: "筛选", width: 132)
+                searchFieldPill(placeholder: "筛选已加载的文件", width: 150)
             }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 9)
         .padding(.top, 1)
         .background(DS.surfaceChrome)
-    }
-
-    // MARK: - 快速连接下拉选项面板（历史记录 + 书签合一）
-
-    private var quickConnectDropdownPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("最近与书签")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DS.inkMuted)
-                Spacer()
-                if !appState.store.history.isEmpty {
-                    Button("清空历史") {
-                        appState.store.clearHistory()
-                        if mergedQuickOptions.isEmpty {
-                            showQuickDropdown = false
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(DS.inkSecondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            Rectangle()
-                .fill(DS.hairline)
-                .frame(height: 1)
-
-            if mergedQuickOptions.isEmpty {
-                Text("无匹配项")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DS.inkMuted)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(mergedQuickOptions) { option in
-                            QuickOptionRow(
-                                profile: option.profile,
-                                isBookmarked: option.isBookmarked,
-                                isHistory: option.isHistory,
-                                onSelect: {
-                                    quickConnectText = option.profile.fullURLDisplay
-                                    closeQuickDropdown()
-                                    appState.connect(to: option.profile)
-                                },
-                                onPromote: option.isBookmarked ? nil : {
-                                    _ = appState.store.promoteHistoryToBookmark(option.profile)
-                                    appState.showToast("已收藏")
-                                },
-                                onRemoveHistory: option.isHistory ? {
-                                    appState.store.removeHistoryItem(option.profile)
-                                    if mergedQuickOptions.isEmpty { showQuickDropdown = false }
-                                } : nil
-                            )
-                        }
-                    }
-                    .padding(6)
-                }
-                .frame(maxHeight: 240)
-            }
-        }
-        .background(DS.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(DS.hairlineStrong, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 16, y: 6)
     }
 
     private func searchFieldPill(placeholder: String, width: CGFloat) -> some View {
@@ -630,169 +652,121 @@ struct ContentView: View {
     }
 }
 
-private struct QuickOptionRow: View {
-    let profile: ServerProfile
-    let isBookmarked: Bool
-    let isHistory: Bool
-    let onSelect: () -> Void
-    let onPromote: (() -> Void)?
-    let onRemoveHistory: (() -> Void)?
-
-    @State private var isHovered = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: isBookmarked ? "bookmark.fill" : "clock")
-                .font(.system(size: 11))
-                .foregroundStyle(isBookmarked ? DS.accentIndigo : DS.inkMuted)
-                .frame(width: 16)
-
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Text(profile.displayName)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(DS.inkPrimary)
-                        .lineLimit(1)
-                    if let color = profile.environment.color {
-                        SubtleBadge(text: profile.environment.shortLabel, color: color)
-                    }
-                }
-                Text(profile.fullURLDisplay)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(DS.inkMuted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer(minLength: 6)
-
-            if isHovered {
-                if let onPromote {
-                    Button(action: onPromote) {
-                        Image(systemName: "star")
-                            .font(.system(size: 11))
-                            .foregroundStyle(DS.inkSecondary)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help("存为书签")
-                }
-                if let onRemoveHistory {
-                    Button(action: onRemoveHistory) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(DS.inkMuted)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help("移除历史")
-                }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovered ? DS.surfaceSubtle : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
-        .onTapGesture(perform: onSelect)
-    }
-}
-
-// MARK: - 合并后的书签主画布（书签优先，未收藏的最近历史直接附在下方）
+// MARK: - 书签主画布（书签在上，可拖动排序；未收藏的最近连接附在下方）
 
 private struct BookmarksCanvasView: View {
     @Environment(AppState.self) private var appState
 
-    private var filteredBookmarks: [ServerProfile] {
-        filterList(appState.store.bookmarks)
-    }
+    let bookmarks: [ServerProfile]
+    let history: [ServerProfile]
+    let isFiltering: Bool
+    @Binding var selectedID: UUID?
 
-    private var unbookmarkedHistory: [ServerProfile] {
-        let sigs = Set(appState.store.bookmarks.map(\.connectionSignature))
-        return filterList(appState.store.history.filter { !sigs.contains($0.connectionSignature) })
-    }
-
-    private func filterList(_ source: [ServerProfile]) -> [ServerProfile] {
-        let keyword = appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !keyword.isEmpty else { return source }
-        return source.filter {
-            $0.displayName.lowercased().contains(keyword)
-                || $0.fullURLDisplay.lowercased().contains(keyword)
-                || $0.username.lowercased().contains(keyword)
-        }
-    }
+    /// 正在拖动排序的书签
+    @State private var draggingBookmark: ServerProfile?
 
     var body: some View {
-        Group {
-            if filteredBookmarks.isEmpty && unbookmarkedHistory.isEmpty {
+        VStack(spacing: 0) {
+            if bookmarks.isEmpty && history.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "bookmark")
                         .font(.system(size: 20, weight: .regular))
                         .foregroundStyle(DS.inkMuted.opacity(0.65))
-                    Text(appState.searchText.isEmpty ? "暂无书签" : "无匹配项")
+                    Text(isFiltering ? "无匹配项，回车按地址连接" : "暂无书签")
                         .font(.system(size: 13))
                         .foregroundStyle(DS.inkMuted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(filteredBookmarks) { server in
-                            ServerCardRow(
-                                server: server,
-                                isHistoryOnly: false,
-                                onConnect: { appState.connect(to: server) },
-                                onEdit: {
-                                    appState.editingBookmark = server
-                                    appState.showBookmarkEditor = true
-                                },
-                                onPromote: nil,
-                                onDelete: { appState.store.deleteBookmark(server) }
-                            )
-                        }
-
-                        if !unbookmarkedHistory.isEmpty {
-                            HStack {
-                                Text("最近")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(DS.inkMuted)
-                                Spacer()
-                                Button("清空") {
-                                    appState.store.clearHistory()
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(DS.inkMuted)
-                            }
-                            .padding(.top, filteredBookmarks.isEmpty ? 0 : 8)
-                            .padding(.horizontal, 4)
-
-                            ForEach(unbookmarkedHistory) { server in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(bookmarks) { server in
                                 ServerCardRow(
                                     server: server,
-                                    isHistoryOnly: true,
+                                    isBookmark: true,
+                                    isSelected: selectedID == server.id,
+                                    onSelect: { selectedID = server.id },
                                     onConnect: { appState.connect(to: server) },
-                                    onEdit: nil,
-                                    onPromote: {
-                                        _ = appState.store.promoteHistoryToBookmark(server)
-                                        appState.showToast("已收藏")
+                                    onEdit: {
+                                        appState.editingBookmark = server
+                                        appState.showBookmarkEditor = true
                                     },
-                                    onDelete: { appState.store.removeHistoryItem(server) }
+                                    onPromote: nil,
+                                    onDelete: { appState.deleteBookmark(server) }
                                 )
+                                .id(server.id)
+                                .onDrag {
+                                    draggingBookmark = server
+                                    return NSItemProvider(object: server.id.uuidString as NSString)
+                                }
+                                .onDrop(of: [UTType.url, UTType.plainText], delegate: BookmarkReorderDropDelegate(
+                                    target: server,
+                                    store: appState.store,
+                                    dragging: $draggingBookmark,
+                                    onExternalDrop: { handleDroppedURL($0) }
+                                ))
+                            }
+
+                            if !history.isEmpty {
+                                HStack {
+                                    Text("最近")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(DS.inkMuted)
+                                    Spacer()
+                                    Button("清空") {
+                                        appState.store.clearHistory()
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(DS.inkMuted)
+                                }
+                                .padding(.top, bookmarks.isEmpty ? 0 : 8)
+                                .padding(.horizontal, 4)
+
+                                ForEach(history) { server in
+                                    ServerCardRow(
+                                        server: server,
+                                        isBookmark: false,
+                                        isSelected: selectedID == server.id,
+                                        onSelect: { selectedID = server.id },
+                                        onConnect: { appState.connect(to: server) },
+                                        onEdit: nil,
+                                        onPromote: {
+                                            _ = appState.store.promoteHistoryToBookmark(server)
+                                            appState.showToast("已收藏")
+                                        },
+                                        onDelete: { appState.store.removeHistoryItem(server) }
+                                    )
+                                    .id(server.id)
+                                }
                             }
                         }
+                        .padding(16)
                     }
-                    .padding(16)
+                    .onChange(of: selectedID) { _, id in
+                        if let id {
+                            proxy.scrollTo(id)
+                        }
+                    }
                 }
             }
+
+            Text("↑↓ 选择 · ↩︎ 连接 · ⌘⌫ 删除 · 拖动书签可排序")
+                .font(.system(size: 11))
+                .foregroundStyle(DS.inkMuted)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DS.surfaceCanvas)
         .onDrop(of: [UTType.url, UTType.plainText], isTargeted: nil) { providers in
-            handleDroppedURL(providers)
+            // 书签拖动排序落在卡片间隙时，只结束排序，不当作拖入地址
+            if draggingBookmark != nil {
+                draggingBookmark = nil
+                return true
+            }
+            return handleDroppedURL(providers)
         }
     }
 
@@ -830,9 +804,43 @@ private struct BookmarksCanvasView: View {
     }
 }
 
+/// 拖动书签经过其他书签时实时换位，松手即保存；从外部拖入的网址仍按「拖入网址建书签」处理
+private struct BookmarkReorderDropDelegate: DropDelegate {
+    let target: ServerProfile
+    let store: BookmarkStore
+    @Binding var dragging: ServerProfile?
+    let onExternalDrop: @MainActor ([NSItemProvider]) -> Bool
+
+    func dropEntered(info: DropInfo) {
+        guard let dragging, dragging.id != target.id,
+              let from = store.bookmarks.firstIndex(where: { $0.id == dragging.id }),
+              let to = store.bookmarks.firstIndex(where: { $0.id == target.id })
+        else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+            store.moveBookmarks(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard dragging != nil else {
+            return onExternalDrop(info.itemProviders(for: [UTType.url, UTType.plainText]))
+        }
+        dragging = nil
+        return true
+    }
+}
+
 private struct ServerCardRow: View {
+    @Environment(AppState.self) private var appState
+
     let server: ServerProfile
-    let isHistoryOnly: Bool
+    let isBookmark: Bool
+    let isSelected: Bool
+    let onSelect: () -> Void
     let onConnect: () -> Void
     let onEdit: (() -> Void)?
     let onPromote: (() -> Void)?
@@ -876,25 +884,30 @@ private struct ServerCardRow: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 4) {
-                if isHovered {
-                    if let onPromote {
-                        ChromeIconButton(systemImage: "star", help: "存为书签", action: onPromote)
-                    }
-                    if let onEdit {
-                        ChromeIconButton(systemImage: "pencil", help: "编辑", action: onEdit)
-                    }
-                    ChromeIconButton(systemImage: "trash", tint: .red, help: "删除", action: onDelete)
+                Menu {
+                    actionMenuItems
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DS.inkSecondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("更多操作")
 
                 Button(action: onConnect) {
                     Text("连接")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isHovered ? DS.primaryActionFg : DS.inkPrimary)
+                        .foregroundStyle(isHovered || isSelected ? DS.primaryActionFg : DS.inkPrimary)
                         .padding(.horizontal, 12)
                         .frame(height: 28)
                         .background(
                             RoundedRectangle(cornerRadius: DS.radiusSmall, style: .continuous)
-                                .fill(isHovered ? DS.primaryActionBg : DS.surfaceSubtle)
+                                .fill(isHovered || isSelected ? DS.primaryActionBg : DS.surfaceSubtle)
                         )
                 }
                 .buttonStyle(TactileButtonStyle())
@@ -908,7 +921,7 @@ private struct ServerCardRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: DS.radiusMedium, style: .continuous)
-                .strokeBorder(isHovered ? DS.hairlineStrong : DS.hairline, lineWidth: 1)
+                .strokeBorder(isSelected ? Color.accentColor : (isHovered ? DS.hairlineStrong : DS.hairline), lineWidth: isSelected ? 1.5 : 1)
         )
         .shadow(color: .black.opacity(isHovered ? 0.05 : 0.02), radius: isHovered ? 8 : 3, y: 1)
         .contentShape(RoundedRectangle(cornerRadius: DS.radiusMedium, style: .continuous))
@@ -918,17 +931,29 @@ private struct ServerCardRow: View {
             }
         }
         .onTapGesture(count: 2, perform: onConnect)
+        .onTapGesture(count: 1, perform: onSelect)
         .contextMenu {
-            Button("连接", action: onConnect)
-            if let onPromote {
-                Button("存为书签", action: onPromote)
-            }
-            if let onEdit {
-                Button("编辑", action: onEdit)
-            }
-            Divider()
-            Button("删除", role: .destructive, action: onDelete)
+            actionMenuItems
         }
+    }
+
+    /// 「⋯」菜单与右键菜单共用同一组操作
+    @ViewBuilder
+    private var actionMenuItems: some View {
+        Button("连接", action: onConnect)
+        if let onEdit {
+            Button("编辑…", action: onEdit)
+        }
+        if let onPromote {
+            Button("存为书签", action: onPromote)
+        }
+        Button("复制地址") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(server.fullURLDisplay, forType: .string)
+            appState.showToast("已复制地址")
+        }
+        Divider()
+        Button(isBookmark ? "删除" : "移除", role: .destructive, action: onDelete)
     }
 }
 
@@ -938,49 +963,87 @@ private struct BrowserCanvasView: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
-        Group {
-            if let error = appState.errorMessage {
-                VStack(spacing: 12) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundStyle(.red)
-                    Text("连接失败")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(DS.inkPrimary)
-                    Text(error)
+        VStack(spacing: 0) {
+            // 操作失败只在列表上方提示，文件列表保持可用
+            if let operationError = appState.operationError {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 12))
-                        .foregroundStyle(DS.inkSecondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 340)
-                    HStack(spacing: 8) {
-                        PrimaryPillButton(systemImage: "arrow.clockwise", title: "重试") {
-                            Task { await appState.refresh() }
-                        }
-                        ChromeIconButton(systemImage: "network", title: "重新连接", help: "重新连接") {
-                            appState.showOpenConnectionSheet = true
-                        }
+                        .foregroundStyle(.red)
+                    Text(operationError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(DS.inkPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        appState.operationError = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DS.inkMuted)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
                     }
-                    .padding(.top, 4)
+                    .buttonStyle(.plain)
+                    .help("关闭")
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if appState.isLoading && appState.rootItems.isEmpty {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("加载中...")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(DS.inkSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.red.opacity(0.08))
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Color.red.opacity(0.2))
+                        .frame(height: 1)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                OutlineFileTableView(
-                    appState: appState,
-                    treeRevision: appState.treeRevision,
-                    searchText: appState.searchText,
-                    sortKey: appState.sortKey,
-                    sortAscending: appState.sortAscending
-                )
             }
+
+            content
         }
         .background(DS.surfaceCanvas)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let error = appState.errorMessage {
+            VStack(spacing: 12) {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(.red)
+                Text("连接失败")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DS.inkPrimary)
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DS.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+                HStack(spacing: 8) {
+                    PrimaryPillButton(systemImage: "arrow.clockwise", title: "重试") {
+                        Task { await appState.refresh() }
+                    }
+                    ChromeIconButton(systemImage: "network", title: "重新连接", help: "重新连接") {
+                        appState.showOpenConnectionSheet = true
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if appState.isLoading && appState.rootItems.isEmpty {
+            VStack(spacing: 10) {
+                ProgressView()
+                Text("加载中...")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(DS.inkSecondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            OutlineFileTableView(
+                appState: appState,
+                treeRevision: appState.treeRevision,
+                searchText: appState.searchText,
+                sortKey: appState.sortKey,
+                sortAscending: appState.sortAscending
+            )
+        }
     }
 }

@@ -337,3 +337,80 @@ struct NewFolderSheet: View {
         .background(DS.surfaceCanvas)
     }
 }
+
+/// 服务器返回 401/403 时弹出的登录框：服务器与用户名已带出，只需补密码
+struct LoginSheet: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var username: String = ""
+    @State private var password: String = ""
+    @State private var saveToKeychain: Bool = true
+
+    private var isBookmarked: Bool {
+        guard let server = appState.connectedServer else { return false }
+        return appState.store.bookmarks.contains(where: { $0.id == server.id })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("登录 \(appState.connectedServer?.displayName ?? "")")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DS.inkPrimary)
+                Text(appState.connectedServer?.fullURLDisplay ?? "")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(DS.inkMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("用户名")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DS.inkSecondary)
+                    TextField("", text: $username)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("密码")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(DS.inkSecondary)
+                    SecureField("", text: $password)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                Toggle(isBookmarked ? "保存到钥匙串（同时更新这个书签的密码）" : "保存到钥匙串", isOn: $saveToKeychain)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12.5))
+            }
+
+            HStack(spacing: 10) {
+                Spacer()
+                DialogSecondaryButton(title: "取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                DialogPrimaryButton(
+                    title: "登录",
+                    isDisabled: username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ) {
+                    dismiss()
+                    appState.login(
+                        username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                        password: password,
+                        saveToKeychain: saveToKeychain
+                    )
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(width: 380)
+        .background(DS.surfaceCanvas)
+        .onAppear {
+            username = appState.connectedServer?.username ?? ""
+        }
+    }
+}
