@@ -170,10 +170,12 @@ struct ContentView: View {
             }
 
             ToolbarItem(placement: .primaryAction) {
-                Button("打开连接") {
+                Button {
                     appState.showOpenConnectionSheet = true
+                } label: {
+                    // 纯文字按钮的系统内边距偏窄，补足到与带图标的按钮一致
+                    Text("打开连接").padding(.horizontal, 6)
                 }
-                .prominentToolbarStyle()
                 .help("打开连接 (⌘O)")
             }
         } else if let server = appState.connectedServer {
@@ -269,10 +271,11 @@ struct ContentView: View {
             }
 
             ToolbarItem(placement: .primaryAction) {
-                Button("上传") {
+                Button {
                     appState.openUploadPicker()
+                } label: {
+                    Text("上传").padding(.horizontal, 6)
                 }
-                .prominentToolbarStyle()
                 .help("上传 (⌘U)")
             }
         }

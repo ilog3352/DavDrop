@@ -209,13 +209,36 @@ struct OutlineFileTableView: NSViewRepresentable {
             super.keyDown(with: event)
         }
 
+        /// 正悬停在列表上的拖拽
+        private var hoveringDrag: (any NSDraggingInfo)?
+
+        /// 列表刷新会清掉拖放目标行的高亮，而鼠标不动时系统不会重新判断目标；
+        /// 这里按当前位置重新进入一次，高亮的显示和清除仍由系统管理
+        func restoreDropHighlight() {
+            guard let hoveringDrag else { return }
+            super.draggingExited(hoveringDrag)
+            _ = super.draggingEntered(hoveringDrag)
+        }
+
+        override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+            hoveringDrag = sender
+            return super.draggingEntered(sender)
+        }
+
+        override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+            hoveringDrag = nil
+            return super.performDragOperation(sender)
+        }
+
         override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+            hoveringDrag = nil
             dragEndedHandler?()
             super.draggingExited(sender)
         }
 
         /// 不能调用 super：NSOutlineView 没有实现这个可选方法，调用会抛异常导致闪退
         override func draggingEnded(_ sender: any NSDraggingInfo) {
+            hoveringDrag = nil
             dragEndedHandler?()
         }
     }
@@ -225,7 +248,7 @@ struct OutlineFileTableView: NSViewRepresentable {
         static let internalPasteboardType = NSPasteboard.PasteboardType("com.davdrop.remote-item-path")
 
         var appState: AppState
-        weak var outlineView: NSOutlineView?
+        weak var outlineView: DavOutlineView?
         weak var headerMenu: NSMenu?
 
         private var nodesByPath: [String: OutlineNode] = [:]
@@ -369,6 +392,11 @@ struct OutlineFileTableView: NSViewRepresentable {
             outlineView.selectRowIndexes(indexSet, byExtendingSelection: false)
             isProgrammaticExpandCollapse = false
             isSyncingSelection = false
+
+            // 重新判断目标会改动界面状态，要等这次视图更新结束
+            DispatchQueue.main.async { [weak outlineView] in
+                outlineView?.restoreDropHighlight()
+            }
         }
 
         // MARK: NSOutlineViewDataSource

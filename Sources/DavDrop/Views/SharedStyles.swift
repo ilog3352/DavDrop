@@ -45,20 +45,6 @@ extension String {
     }
 }
 
-/// 工具栏主按钮：浅色模式用强调色；深色模式大块亮蓝过于刺眼，与相邻按钮一样用中性灰
-private struct ProminentToolbarStyle: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        let tint = colorScheme == .dark ? Color(white: 0.32) : nil
-        if #available(macOS 26.0, *) {
-            content.buttonStyle(.glassProminent).tint(tint)
-        } else {
-            content.buttonStyle(.borderedProminent).tint(tint)
-        }
-    }
-}
-
 // MARK: - macOS 26 玻璃样式，旧系统使用对应的标准样式
 
 extension ToolbarContent {
@@ -92,12 +78,6 @@ extension View {
         } else {
             self
         }
-    }
-
-    /// 工具栏主按钮
-    @ViewBuilder
-    func prominentToolbarStyle() -> some View {
-        modifier(ProminentToolbarStyle())
     }
 
     /// 浮在内容上的卡片
