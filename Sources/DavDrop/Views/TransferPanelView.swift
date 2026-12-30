@@ -1,275 +1,167 @@
 import AppKit
 import SwiftUI
 
-/// 原生底部状态栏 + 可展开传输记录抽屉
+/// 文件列表下方的传输卡片：默认只显示当前任务，多个任务时可展开全部
 struct TransferPanelView: View {
     @Environment(AppState.self) private var appState
+    @State private var showsAll = false
+
+    private var current: TransferBatch? {
+        appState.batches.first(where: \.isActive) ?? appState.batches.first
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            statusBar
-            if appState.isTransferExpanded && !appState.batches.isEmpty {
-                Divider()
+        VStack(alignment: .leading, spacing: 10) {
+            if showsAll && appState.batches.count > 1 {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 14) {
                         ForEach(appState.batches) { batch in
                             TransferBatchRow(batch: batch)
                         }
                     }
-                    .padding(10)
                 }
                 .frame(height: 164)
+            } else if let current {
+                TransferBatchRow(batch: current, showsClearButton: appState.batches.count == 1)
             }
-        }
-    }
 
-    private var statusBar: some View {
-        HStack(spacing: 8) {
-            if !appState.batches.isEmpty {
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        appState.isTransferExpanded.toggle()
+            if appState.batches.count > 1 {
+                HStack {
+                    Button(showsAll ? "收起" : "全部 \(appState.batches.count) 个传输") {
+                        showsAll.toggle()
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: appState.isTransferExpanded ? "chevron.down" : "chevron.up")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-
-                        if let active = appState.batches.first(where: \.isActive) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text(active.title)
-                                .font(.callout)
-                                .lineLimit(1)
-                            Text("\(active.completedCount)/\(active.totalCount)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            if !active.formattedBytesProgress.isEmpty {
-                                Text("· \(active.formattedBytesProgress)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            if !active.formattedSpeed.isEmpty {
-                                Text(active.formattedSpeed)
-                                    .font(.caption.weight(.medium).monospacedDigit())
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        } else if let latest = appState.batches.first {
-                            statusIndicator(for: latest.status)
-                            Text(latest.title)
-                                .font(.callout)
-                                .lineLimit(1)
-                            Text("· \(latest.statusDetail)")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                    Spacer()
+                    if appState.batches.contains(where: { !$0.isActive }) {
+                        Button("清除记录") {
+                            appState.clearFinishedBatches()
                         }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            } else if appState.viewMode == .browser, appState.connectedServer != nil {
-                HStack(spacing: 5) {
-                    Text("\(appState.rootItems.count) 文件")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    if !appState.selectedItems.isEmpty {
-                        Text("· 已选 \(appState.selectedItems.count) 项")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                        .help("清除已结束的传输记录")
                     }
                 }
-            }
-
-            Spacer()
-
-            if appState.viewMode == .browser && !appState.expandedPaths.isEmpty {
-                Button {
-                    appState.collapseAllExpanded()
-                } label: {
-                    Image(systemName: "rectangle.compress.vertical")
-                }
                 .buttonStyle(.borderless)
-                .controlSize(.small)
-                .help("折叠全部展开目录 (⌥⌘E)")
-            }
-
-            if appState.batches.contains(where: { !$0.isActive }) {
-                Button {
-                    appState.clearFinishedBatches()
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .help("清空传输记录")
-            }
-
-            if appState.viewMode == .browser, let server = appState.connectedServer {
-                if let envColor = server.environment.color {
-                    Text("\(server.environment.shortLabel)环境")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(envColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(envColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                }
-
-                let isSecure = server.scheme == .https
-                Image(systemName: isSecure ? "lock.fill" : "lock.open")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .help(isSecure ? "HTTPS 加密连接" : "HTTP 未加密连接")
-                    .accessibilityLabel(isSecure ? "已加密" : "未加密")
+                .font(.callout)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 28)
-    }
-
-    @ViewBuilder
-    private func statusIndicator(for status: TransferBatch.Status) -> some View {
-        switch status {
-        case .completed:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.green)
-        case .completedWithErrors, .failed:
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
-        case .cancelled:
-            Image(systemName: "minus.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        default:
-            ProgressView().controlSize(.mini)
-        }
+        .padding(14)
+        .frame(maxWidth: 480)
+        .floatingCard()
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
     }
 }
 
 private struct TransferBatchRow: View {
     @Environment(AppState.self) private var appState
     let batch: TransferBatch
+    /// 只有一条记录时，「清除」直接放在这一行
+    var showsClearButton = false
     @State private var showFailedDetails = false
 
+    private var canRetry: Bool {
+        !batch.isActive && batch.direction == .upload && !batch.failedFiles.isEmpty
+    }
+
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    iconView
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(batch.title)
-                                .font(.callout.weight(.medium))
-                                .lineLimit(1)
-                            if batch.direction == .upload && batch.uploadMode == .safeReplace {
-                                Text("安全替换")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            }
-                        }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                statusIcon
 
-                        HStack(spacing: 6) {
-                            Text(batch.statusDetail)
-                            if !batch.formattedBytesProgress.isEmpty {
-                                Text(batch.formattedBytesProgress)
-                                    .monospacedDigit()
-                            }
-                            if !batch.formattedSpeed.isEmpty {
-                                Text(batch.formattedSpeed)
-                                    .monospacedDigit()
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                        .font(.caption)
+                Text(batch.title)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                if batch.uploadMode == .safeReplace {
+                    Image(systemName: "checkmark.shield")
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    if batch.isActive {
-                        Button("取消") {
-                            appState.cancelBatch(batch.id)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    } else {
-                        if batch.direction == .download, batch.status == .completed, let url = batch.revealURL {
-                            Button {
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                            } label: {
-                                Image(systemName: "folder")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .help("在访达中显示")
-                        }
-                        if !batch.failedFiles.isEmpty && batch.direction == .upload {
-                            Button {
-                                showFailedDetails.toggle()
-                            } label: {
-                                Label("\(batch.failedFiles.count)", systemImage: "exclamationmark.circle")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .help("查看失败详情（\(batch.failedFiles.count) 项）")
-
-                            Button("重试") {
-                                appState.retryFailedFiles(in: batch.id)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        }
-                    }
+                        .help(UploadMode.safeReplace.helpText)
+                        .accessibilityLabel(UploadMode.safeReplace.label)
                 }
 
-                if batch.totalCount > 0 {
-                    ProgressView(value: batch.progress)
-                        .progressViewStyle(.linear)
-                        .tint(progressTint)
-                }
+                Spacer(minLength: 8)
 
-                if showFailedDetails && !batch.failedFiles.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
+                if showsClearButton && !batch.isActive {
+                    Button("清除") {
+                        appState.clearFinishedBatches()
+                    }
+                    .help("清除这条传输记录")
+                }
+                if batch.isActive {
+                    Button("取消") {
+                        appState.cancelBatch(batch.id)
+                    }
+                }
+                if !batch.isActive, batch.direction == .download, batch.status == .completed, let url = batch.revealURL {
+                    Button("在访达中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                }
+                if canRetry {
+                    Button(showFailedDetails ? "收起详情" : "失败详情") {
+                        showFailedDetails.toggle()
+                    }
+                    Button("重试") {
+                        appState.retryFailedFiles(in: batch.id)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .controlSize(.small)
+
+            if batch.totalCount > 0 && batch.status != .completed {
+                ProgressView(value: batch.progress)
+                    .progressViewStyle(.linear)
+                    .tint(progressTint)
+            }
+
+            HStack(spacing: 12) {
+                Text(batch.statusDetail)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(batch.statusDetail)
+                Spacer(minLength: 0)
+                Text(batch.formattedBytesProgress)
+                    .fixedSize()
+                if !batch.formattedSpeed.isEmpty {
+                    Text(batch.formattedSpeed)
+                        .fixedSize()
+                }
+            }
+            .font(.callout)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+
+            if canRetry && showFailedDetails {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(batch.failedFiles) { file in
-                            HStack(spacing: 6) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.red)
+                            HStack(spacing: 8) {
                                 Text(file.displayName)
-                                    .font(.caption.monospaced())
                                     .lineLimit(1)
+                                    .truncationMode(.middle)
                                 if case .failed(let reason) = file.state {
                                     Text(reason)
-                                        .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                        .help(reason)
                                 }
                             }
                         }
                     }
-                    .padding(6)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
+                .font(.callout)
+                .frame(height: 84)
             }
-            .padding(2)
         }
     }
 
     @ViewBuilder
-    private var iconView: some View {
+    private var statusIcon: some View {
         switch batch.status {
         case .preparing, .running, .switching:
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: 16, height: 16)
+            Image(systemName: batch.direction == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                .foregroundStyle(Color.accentColor)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
@@ -284,7 +176,6 @@ private struct TransferBatchRow: View {
 
     private var progressTint: Color {
         switch batch.status {
-        case .completed: return .green
         case .completedWithErrors, .failed: return .red
         case .cancelled: return .secondary
         default: return .accentColor

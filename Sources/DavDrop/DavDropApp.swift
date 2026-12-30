@@ -31,9 +31,9 @@ struct DavDropApp: App {
     var body: some Scene {
         WindowGroup("DavDrop") {
             WindowSessionRoot(store: bookmarkStore)
-                .frame(minWidth: 480, minHeight: 380)
+                .frame(minWidth: 600, minHeight: 380)
         }
-        .defaultSize(width: 620, height: 600)
+        .defaultSize(width: 760, height: 600)
         .commands {
             DavDropMenuCommands()
         }

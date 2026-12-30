@@ -75,7 +75,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 350)
+        .scrollDisabled(true)
+        .frame(width: 460)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             ignoreText = store.preferences.ignorePatterns.joined(separator: "\n")
         }

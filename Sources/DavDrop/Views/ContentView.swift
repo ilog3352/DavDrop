@@ -8,11 +8,15 @@ struct ContentView: View {
 
     /// 书签页搜索/快速连接输入框
     @State private var bookmarkQuery: String = ""
-    /// 书签页选中项（单击/↑↓ 移动，双击/↩︎ 连接，⌘⌫ 删除）
-    @State private var selectedBookmarkID: UUID?
+    /// 书签页选中项（单击/↑↓ 移动，⌘ 或 ⇧ 点击多选，双击/↩︎ 连接，⌘⌫ 删除）
+    @State private var selectedIDs: Set<UUID> = []
     /// 递增驱动原生 NSSearchField 获取焦点（供 ⌘F 调用）
     @State private var bookmarkSearchFocusID: Int = 0
     @State private var fileSearchFocusID: Int = 0
+    /// 筛选框平时收起，点筛选按钮或 ⌘F 展开，Esc 清空并收起
+    @State private var isFileSearchPresented: Bool = false
+    /// 窄窗口里工具栏只留图标，保证「上传」始终可见
+    @State private var isNarrow: Bool = false
 
     private var isBookmarksMode: Bool {
         appState.viewMode == .bookmarks || appState.connectedServer == nil
@@ -22,62 +26,80 @@ struct ContentView: View {
         @Bindable var state = appState
 
         VStack(spacing: 0) {
-            secondaryContextRow
+            Group {
+                if isBookmarksMode {
+                    BookmarksListView(
+                        bookmarks: visibleBookmarks,
+                        history: visibleHistory,
+                        isFiltering: !trimmedQuery.isEmpty,
+                        selectedIDs: $selectedIDs
+                    )
+                } else {
+                    VStack(spacing: 0) {
+                        if isFileSearchPresented {
+                            NativeSearchField(
+                                text: $state.searchText,
+                                placeholder: "筛选文件",
+                                focusRequestID: fileSearchFocusID,
+                                onCancel: { closeFileSearch() }
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                        }
+                        BrowserCanvasView()
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let toast = appState.toast {
+                    toastView(toast)
+                        .padding(.bottom, 10)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+            }
 
-            if !isBookmarksMode, let server = appState.connectedServer, let envColor = server.environment.color {
-                environmentAccentBar(environment: server.environment, color: envColor)
-            } else {
-                Divider()
+            if !appState.batches.isEmpty {
+                TransferPanelView()
             }
 
             if isBookmarksMode {
-                BookmarksListView(
-                    bookmarks: visibleBookmarks,
-                    history: visibleHistory,
-                    isFiltering: !trimmedQuery.isEmpty,
-                    selectedID: $selectedBookmarkID
-                )
+                BookmarksFooter(selectedIDs: $selectedIDs, enterHint: enterHint)
             } else {
-                BrowserCanvasView()
-                Divider()
-                TransferPanelView()
-            }
-
-            if isBookmarksMode && !appState.batches.isEmpty {
-                Divider()
-                TransferPanelView()
+                BrowserFooter()
             }
         }
-        .navigationTitle(isBookmarksMode ? "书签" : "")
+        .background(Color(nsColor: .textBackgroundColor))
+        .onGeometryChange(for: Bool.self) { $0.size.width < 720 } action: { isNarrow = $0 }
+        .navigationTitle("")
+        .removingToolbarTitle()
+        .removingToolbarSeparator()
         .toolbar {
             toolbarContent
         }
-        .overlay(alignment: .bottom) {
-            if let toast = appState.toast {
-                toastView(toast)
-                    .padding(.bottom, appState.isTransferExpanded ? 196 : 38)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
-        }
         .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: appState.toast)
         .onChange(of: bookmarkQuery) { _, _ in
-            selectedBookmarkID = nil
+            selectedIDs = []
+        }
+        .onChange(of: visibleProfiles.map(\.id)) { _, visibleIDs in
+            // 条目从列表消失后（如存为书签）不能仍算选中，否则删除会作用到看不见的条目
+            selectedIDs.formIntersection(visibleIDs)
         }
         .background {
             Button("") {
                 if isBookmarksMode {
                     bookmarkSearchFocusID &+= 1
                 } else {
-                    fileSearchFocusID &+= 1
+                    openFileSearch()
                 }
             }
             .keyboardShortcut("f", modifiers: [.command])
             .opacity(0)
             .frame(width: 0, height: 0)
 
-            if isBookmarksMode, let selected = selectedProfile {
+            if isBookmarksMode, !selectedIDs.isEmpty {
                 Button("") {
-                    deleteFromBookmarksPage(selected)
+                    appState.deleteFromHome(selectedIDs)
+                    selectedIDs = []
                 }
                 .keyboardShortcut(.delete, modifiers: [.command])
                 .opacity(0)
@@ -131,135 +153,7 @@ struct ContentView: View {
                 }
             }
 
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    appState.showOpenConnectionSheet = true
-                } label: {
-                    Label("打开连接", systemImage: "network")
-                }
-                .help("打开连接 (⌘O)")
-            }
-        } else if let server = appState.connectedServer {
-            ToolbarItemGroup(placement: .navigation) {
-                Button {
-                    appState.viewMode = .bookmarks
-                } label: {
-                    Label("书签", systemImage: "chevron.left")
-                }
-                .help("书签 (⌘B)")
-
-                Menu {
-                    if !appState.store.bookmarks.isEmpty {
-                        Section("书签") {
-                            ForEach(appState.store.bookmarks) { bookmark in
-                                Button {
-                                    appState.connect(to: bookmark)
-                                } label: {
-                                    let isCurrent = bookmark.connectionSignature == server.connectionSignature
-                                    let title = bookmark.environment == .none
-                                        ? bookmark.displayName
-                                        : "[\(bookmark.environment.shortLabel)] \(bookmark.displayName)"
-                                    if isCurrent {
-                                        Label(title, systemImage: "checkmark")
-                                    } else {
-                                        Text(title)
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                    }
-
-                    Button {
-                        appState.showOpenConnectionSheet = true
-                    } label: {
-                        Label("打开连接...", systemImage: "network")
-                    }
-
-                    if !appState.store.bookmarks.contains(where: { $0.connectionSignature == server.connectionSignature }) {
-                        Button {
-                            appState.bookmarkCurrentConnection()
-                        } label: {
-                            Label("存为书签...", systemImage: "star")
-                        }
-                    }
-
-                    Divider()
-
-                    Button(role: .destructive) {
-                        appState.disconnect()
-                    } label: {
-                        Label("断开连接", systemImage: "eject")
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(server.displayName)
-                            .lineLimit(1)
-                        if let color = server.environment.color {
-                            Text(server.environment.shortLabel)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(color)
-                        }
-                    }
-                }
-                .help("切换服务器或连接操作")
-            }
-
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    appState.downloadItems(appState.selectedItems)
-                } label: {
-                    Label("下载", systemImage: "arrow.down.to.line")
-                }
-                .disabled(appState.selectedItems.isEmpty)
-                .help("下载 (⇧⌘D)")
-
-                Button {
-                    appState.presentNewFolderSheet()
-                } label: {
-                    Label("新建文件夹", systemImage: "folder.badge.plus")
-                }
-                .help("新建文件夹 (⇧⌘N)")
-
-                Toggle(isOn: Binding(
-                    get: { appState.uploadMode == .safeReplace },
-                    set: { isOn in
-                        appState.uploadMode = isOn ? .safeReplace : .direct
-                        appState.showToast(appState.uploadMode.label)
-                    }
-                )) {
-                    Label(
-                        appState.uploadMode.label,
-                        systemImage: appState.uploadMode == .safeReplace ? "shield.lefthalf.filled" : "shield"
-                    )
-                }
-                .help(appState.uploadMode.label)
-
-                Button {
-                    Task { await appState.refresh() }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .disabled(appState.isLoading)
-                .help("刷新 (⌘R)")
-
-                Button {
-                    appState.openUploadPicker()
-                } label: {
-                    Label("上传", systemImage: "arrow.up")
-                }
-                .help("上传 (⌘U)")
-            }
-        }
-    }
-
-    // MARK: - 第二层上下文条（原生搜索框 / 原生上一级 + 面包屑 + 文件筛选）
-
-    private var secondaryContextRow: some View {
-        @Bindable var state = appState
-
-        return HStack(spacing: 8) {
-            if isBookmarksMode {
+            ToolbarItem(placement: .principal) {
                 NativeSearchField(
                     text: $bookmarkQuery,
                     placeholder: "搜索书签，或粘贴地址回车连接",
@@ -269,65 +163,184 @@ struct ContentView: View {
                     onMoveDown: { moveSelection(by: 1) },
                     onCancel: {
                         bookmarkQuery = ""
-                        selectedBookmarkID = nil
+                        selectedIDs = []
                     }
                 )
-                .frame(maxWidth: .infinity)
+                .frame(width: isNarrow ? 260 : 360)
+            }
 
-                if let hint = enterHint {
-                    Text("↩︎ \(hint)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .layoutPriority(-1)
+            ToolbarItem(placement: .primaryAction) {
+                Button("打开连接") {
+                    appState.showOpenConnectionSheet = true
                 }
-            } else {
-                NativeSearchField(
-                    text: $state.searchText,
-                    placeholder: "筛选文件",
-                    focusRequestID: fileSearchFocusID,
-                    onCancel: {
-                        appState.searchText = ""
+                .prominentToolbarStyle()
+                .help("打开连接 (⌘O)")
+            }
+        } else if let server = appState.connectedServer {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    appState.viewMode = .bookmarks
+                } label: {
+                    Label("书签", systemImage: "chevron.left")
+                }
+                .help("书签 (⌘B)")
+            }
+
+            ToolbarItem(placement: .navigation) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        serverMenu(server)
+                        EnvironmentTag(environment: server.environment, isProminent: server.environment == .prod)
                     }
-                )
-                .frame(maxWidth: .infinity)
+                    BreadcrumbBar(server: server, isNarrow: isNarrow)
+                }
+                .padding(.leading, 4)
+            }
+            .hidingGlassBackground()
+
+            // 标题区已移除，用弹性间距让按钮固定靠右，不随标题长短移动
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    if isFileSearchPresented {
+                        closeFileSearch()
+                    } else {
+                        openFileSearch()
+                    }
+                } label: {
+                    Label("筛选", systemImage: "magnifyingglass")
+                }
+                .help("筛选文件 (⌘F)")
+
+                Button {
+                    appState.presentNewFolderSheet()
+                } label: {
+                    Label("新建文件夹", systemImage: "folder.badge.plus")
+                }
+                .help("新建文件夹 (⇧⌘N)")
+
+                Button {
+                    appState.downloadItems(appState.selectedItems)
+                } label: {
+                    Label("下载", systemImage: "arrow.down.to.line")
+                }
+                .disabled(appState.selectedItems.isEmpty)
+                .help("下载 (⇧⌘D)")
+
+                Button {
+                    Task { await appState.refresh() }
+                } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                }
+                .disabled(appState.isLoading)
+                .help("刷新 (⌘R)")
+            }
+
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                // 开启时只让图标和文字变色；系统 Toggle 会填满强调色，和「上传」抢主次
+                let isSafe = appState.uploadMode == .safeReplace
+                Button {
+                    appState.uploadMode = isSafe ? .direct : .safeReplace
+                } label: {
+                    let label = Label(
+                        UploadMode.safeReplace.label,
+                        systemImage: isSafe ? "checkmark.shield.fill" : "shield"
+                    )
+                    .foregroundStyle(isSafe ? Color.accentColor : Color.primary)
+                    if isNarrow {
+                        label.labelStyle(.iconOnly)
+                    } else {
+                        label.labelStyle(.titleAndIcon)
+                    }
+                }
+                .accessibilityAddTraits(isSafe ? .isSelected : [])
+                .help(appState.uploadMode.helpText)
+            }
+
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                Button("上传") {
+                    appState.openUploadPicker()
+                }
+                .prominentToolbarStyle()
+                .help("上传 (⌘U)")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
     }
 
-    // MARK: - 浏览页环境区分条（正式环境显眼红色提示，测试/预发对应蓝/橙区分条）
+    private func openFileSearch() {
+        isFileSearchPresented = true
+        fileSearchFocusID &+= 1
+    }
 
-    @ViewBuilder
-    private func environmentAccentBar(environment: ServerEnvironment, color: Color) -> some View {
-        VStack(spacing: 0) {
-            if environment == .prod {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.shield.fill")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                    Text("正式环境")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.red)
-                    Text("上传、覆盖与删除将直接作用于线上目录")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
+    private func closeFileSearch() {
+        appState.searchText = ""
+        isFileSearchPresented = false
+    }
+
+    /// 标题处的服务器菜单：切换书签、打开连接、存为书签、断开
+    private func serverMenu(_ server: ServerProfile) -> some View {
+        Menu {
+            if !appState.store.bookmarks.isEmpty {
+                Section("书签") {
+                    ForEach(appState.store.bookmarks) { bookmark in
+                        Button {
+                            appState.connect(to: bookmark)
+                        } label: {
+                            let isCurrent = bookmark.connectionSignature == server.connectionSignature
+                            let title = bookmark.environment == .none
+                                ? bookmark.displayName
+                                : "[\(bookmark.environment.shortLabel)] \(bookmark.displayName)"
+                            if isCurrent {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(Color.red.opacity(0.08))
-                Rectangle()
-                    .fill(Color.red.opacity(0.35))
-                    .frame(height: 1)
-            } else {
-                Rectangle()
-                    .fill(color.opacity(0.75))
-                    .frame(height: 2)
+                Divider()
             }
+
+            Button {
+                appState.showOpenConnectionSheet = true
+            } label: {
+                Label("打开连接...", systemImage: "network")
+            }
+
+            if !appState.store.bookmarks.contains(where: { $0.connectionSignature == server.connectionSignature }) {
+                Button {
+                    appState.bookmarkCurrentConnection()
+                } label: {
+                    Label("存为书签...", systemImage: "star")
+                }
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                appState.disconnect()
+            } label: {
+                Label("断开连接", systemImage: "eject")
+            }
+        } label: {
+            Text(server.displayName.middleTruncated(toWidth: isNarrow ? 110 : 170, style: .headline))
+                .font(.headline)
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("\(server.displayName)：切换服务器或连接操作")
     }
 
     // MARK: - 底部浮动提示
@@ -384,30 +397,38 @@ struct ContentView: View {
         appState.store.bookmarks.filter(matches)
     }
 
-    /// 未收藏的最近连接，附在书签下方
+    /// 未收藏的最近连接，附在书签下方；书签改过地址后留下的同 ID 旧记录不显示，否则选中或删除它会作用到书签
     private var visibleHistory: [ServerProfile] {
         let sigs = Set(appState.store.bookmarks.map(\.connectionSignature))
-        return appState.store.history.filter { !sigs.contains($0.connectionSignature) && matches($0) }
+        let ids = Set(appState.store.bookmarks.map(\.id))
+        return appState.store.history.filter {
+            !sigs.contains($0.connectionSignature) && !ids.contains($0.id) && matches($0)
+        }
     }
 
     private var visibleProfiles: [ServerProfile] {
         visibleBookmarks + visibleHistory
     }
 
-    private var selectedProfile: ServerProfile? {
-        visibleProfiles.first { $0.id == selectedBookmarkID }
+    /// 每个窗口只连一个服务器，多选时回车不连接
+    private var isMultiSelecting: Bool {
+        selectedIDs.count > 1
     }
 
     private var enterTarget: ServerProfile? {
-        selectedProfile ?? (trimmedQuery.isEmpty ? nil : visibleProfiles.first)
+        if isMultiSelecting { return nil }
+        return visibleProfiles.first { selectedIDs.contains($0.id) }
+            ?? (trimmedQuery.isEmpty ? nil : visibleProfiles.first)
     }
 
     private var enterHint: String? {
+        if isMultiSelecting { return nil }
         if let target = enterTarget { return target.displayName }
         return trimmedQuery.isEmpty ? nil : trimmedQuery
     }
 
     private func submitBookmarkQuery() {
+        if isMultiSelecting { return }
         if let target = enterTarget {
             appState.connect(to: target)
         } else if !trimmedQuery.isEmpty {
@@ -421,18 +442,12 @@ struct ContentView: View {
     private func moveSelection(by offset: Int) {
         let list = visibleProfiles
         guard !list.isEmpty else { return }
-        let current = list.firstIndex { $0.id == selectedBookmarkID } ?? (offset > 0 ? -1 : list.count)
+        // 多选时从选区边缘继续移动，并回到单选
+        let current = offset > 0
+            ? list.lastIndex { selectedIDs.contains($0.id) } ?? -1
+            : list.firstIndex { selectedIDs.contains($0.id) } ?? list.count
         let next = min(max(current + offset, 0), list.count - 1)
-        selectedBookmarkID = list[next].id
-    }
-
-    private func deleteFromBookmarksPage(_ profile: ServerProfile) {
-        if appState.store.bookmarks.contains(where: { $0.id == profile.id }) {
-            appState.deleteBookmark(profile)
-        } else {
-            appState.store.removeHistoryItem(profile)
-        }
-        selectedBookmarkID = nil
+        selectedIDs = [list[next].id]
     }
 }
 
@@ -451,8 +466,8 @@ private struct NativeSearchField: NSViewRepresentable {
         Coordinator(parent: self)
     }
 
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
+    func makeNSView(context: Context) -> FocusableSearchField {
+        let field = FocusableSearchField()
         field.placeholderString = placeholder
         field.controlSize = .regular
         field.sendsWholeSearchString = false
@@ -462,7 +477,7 @@ private struct NativeSearchField: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ field: NSSearchField, context: Context) {
+    func updateNSView(_ field: FocusableSearchField, context: Context) {
         context.coordinator.parent = self
         if field.placeholderString != placeholder {
             field.placeholderString = placeholder
@@ -472,8 +487,29 @@ private struct NativeSearchField: NSViewRepresentable {
         }
         if focusRequestID != context.coordinator.lastFocusRequestID {
             context.coordinator.lastFocusRequestID = focusRequestID
-            DispatchQueue.main.async {
-                field.window?.makeFirstResponder(field)
+            field.requestFocus()
+        }
+    }
+
+    /// 筛选框展开时才创建，请求焦点时可能还没挂到窗口上，需等挂载后再聚焦
+    final class FocusableSearchField: NSSearchField {
+        private var wantsFocus = false
+
+        func requestFocus() {
+            wantsFocus = true
+            focusIfReady()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusIfReady()
+        }
+
+        private func focusIfReady() {
+            guard wantsFocus, window != nil else { return }
+            wantsFocus = false
+            DispatchQueue.main.async { [weak self] in
+                self?.window?.makeFirstResponder(self)
             }
         }
     }
@@ -517,7 +553,7 @@ private struct NativeSearchField: NSViewRepresentable {
     }
 }
 
-// MARK: - 书签与最近列表（原生隔行列表、支持拖拽排序与拖入网址新建、底部 + ✎ −）
+// MARK: - 书签与最近列表（支持 ⌘ / ⇧ 多选、拖拽排序与拖入网址新建）
 
 private struct BookmarksListView: View {
     @Environment(AppState.self) private var appState
@@ -525,26 +561,25 @@ private struct BookmarksListView: View {
     let bookmarks: [ServerProfile]
     let history: [ServerProfile]
     let isFiltering: Bool
-    @Binding var selectedID: UUID?
+    @Binding var selectedIDs: Set<UUID>
 
-    private var selectedBookmark: ServerProfile? {
-        bookmarks.first { $0.id == selectedID }
-    }
-
-    private var selectedHistory: ServerProfile? {
-        history.first { $0.id == selectedID }
-    }
-
-    private var selectedProfile: ServerProfile? {
-        selectedBookmark ?? selectedHistory
+    /// 列表顺序中属于 ids 的条目
+    private func profiles(in ids: Set<UUID>) -> [ServerProfile] {
+        (bookmarks + history).filter { ids.contains($0.id) }
     }
 
     var body: some View {
         VStack(spacing: 0) {
+            // 让列表不直接贴着工具栏；贴着时从文件页返回会重复计算顶部留白，多出一块空白
+            Color.clear.frame(height: 1)
+
             ZStack {
-                List(selection: $selectedID) {
+                List(selection: $selectedIDs) {
                     if !bookmarks.isEmpty {
                         Section {
+                            if !history.isEmpty {
+                                sectionTitle("书签")
+                            }
                             ForEach(bookmarks) { server in
                                 ServerListRow(server: server)
                                     .tag(server.id)
@@ -555,42 +590,40 @@ private struct BookmarksListView: View {
                             .onInsert(of: [UTType.url, UTType.plainText]) { _, providers in
                                 _ = handleDroppedURL(providers, appState: appState)
                             }
-                        } header: {
-                            if !history.isEmpty {
-                                Text("书签")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            }
                         }
+                        .listSectionSeparator(.hidden)
                     }
 
                     if !history.isEmpty {
                         Section {
+                            sectionTitle("最近") {
+                                Button("清空") {
+                                    selectedIDs.subtract(history.map(\.id))
+                                    appState.store.clearHistory()
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                            }
                             ForEach(history) { server in
                                 ServerListRow(server: server)
                                     .tag(server.id)
                             }
-                        } header: {
-                            HStack {
-                                Text("最近")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("清空") {
-                                    appState.store.clearHistory()
-                                    if selectedHistory != nil { selectedID = nil }
-                                }
-                                .buttonStyle(.borderless)
-                                .controlSize(.small)
-                                .foregroundStyle(.secondary)
-                            }
                         }
+                        .listSectionSeparator(.hidden)
                     }
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
-                .environment(\.defaultMinListHeaderHeight, 22)
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
                 .contextMenu(forSelectionType: UUID.self) { ids in
-                    if let id = ids.first {
+                    if ids.count > 1 {
+                        Button("复制 \(ids.count) 个地址") {
+                            copyAddresses(profiles(in: ids))
+                        }
+                        Divider()
+                        Button("删除 \(ids.count) 项", role: .destructive) {
+                            delete(ids)
+                        }
+                    } else if let id = ids.first {
                         if let server = bookmarks.first(where: { $0.id == id }) {
                             Button("连接") {
                                 appState.connect(to: server)
@@ -600,12 +633,11 @@ private struct BookmarksListView: View {
                                 appState.showBookmarkEditor = true
                             }
                             Button("复制地址") {
-                                copyAddress(server)
+                                copyAddresses([server])
                             }
                             Divider()
                             Button("删除", role: .destructive) {
-                                appState.deleteBookmark(server)
-                                if selectedID == server.id { selectedID = nil }
+                                delete(ids)
                             }
                         } else if let server = history.first(where: { $0.id == id }) {
                             Button("连接") {
@@ -616,24 +648,22 @@ private struct BookmarksListView: View {
                                 appState.showToast("已存为书签")
                             }
                             Button("复制地址") {
-                                copyAddress(server)
+                                copyAddresses([server])
                             }
                             Divider()
                             Button("移除", role: .destructive) {
-                                appState.store.removeHistoryItem(server)
-                                if selectedID == server.id { selectedID = nil }
+                                delete(ids)
                             }
                         }
                     }
                 } primaryAction: { ids in
-                    if let id = ids.first,
-                       let server = bookmarks.first(where: { $0.id == id }) ?? history.first(where: { $0.id == id })
-                    {
+                    // 每个窗口只连一个服务器，多选时双击不连接
+                    if ids.count == 1, let server = profiles(in: ids).first {
                         appState.connect(to: server)
                     }
                 }
                 .onKeyPress(.return) {
-                    guard let selected = selectedProfile else { return .ignored }
+                    guard selectedIDs.count == 1, let selected = profiles(in: selectedIDs).first else { return .ignored }
                     appState.connect(to: selected)
                     return .handled
                 }
@@ -653,133 +683,253 @@ private struct BookmarksListView: View {
             .onDrop(of: [UTType.url, UTType.plainText], isTargeted: nil) { providers in
                 handleDroppedURL(providers, appState: appState)
             }
-
-            Divider()
-
-            // 底部「+ ✎ −」操作条
-            HStack(spacing: 2) {
-                Button {
-                    appState.editingBookmark = nil
-                    appState.showBookmarkEditor = true
-                } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 26, height: 22)
-                }
-                .buttonStyle(.borderless)
-                .help("新建书签")
-                .accessibilityLabel("新建书签")
-
-                Button {
-                    if let bookmark = selectedBookmark {
-                        appState.editingBookmark = bookmark
-                        appState.showBookmarkEditor = true
-                    } else if let recent = selectedHistory {
-                        var copy = recent
-                        copy.id = UUID()
-                        appState.editingBookmark = copy
-                        appState.showBookmarkEditor = true
-                    }
-                } label: {
-                    Image(systemName: "pencil")
-                        .frame(width: 26, height: 22)
-                }
-                .buttonStyle(.borderless)
-                .disabled(selectedProfile == nil)
-                .help(selectedBookmark != nil ? "编辑书签" : "编辑并存为书签")
-                .accessibilityLabel("编辑书签")
-
-                Button {
-                    if let bookmark = selectedBookmark {
-                        appState.deleteBookmark(bookmark)
-                        selectedID = nil
-                    } else if let recent = selectedHistory {
-                        appState.store.removeHistoryItem(recent)
-                        selectedID = nil
-                    }
-                } label: {
-                    Image(systemName: "minus")
-                        .frame(width: 26, height: 22)
-                }
-                .buttonStyle(.borderless)
-                .disabled(selectedProfile == nil)
-                .help(selectedBookmark != nil ? "删除书签" : "移除记录")
-                .accessibilityLabel("删除")
-
-                Spacer()
-
-                Text("\(appState.store.bookmarks.count) 个书签")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.trailing, 4)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
         }
     }
 
-    private func copyAddress(_ server: ServerProfile) {
+    /// 分组标题用普通行实现：系统分组标题会吸顶，并自带无法去掉的分隔线
+    private func sectionTitle(_ title: String, @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
+        HStack {
+            Text(title)
+                .font(.caption.weight(.medium))
+            Spacer()
+            trailing()
+        }
+        .foregroundStyle(.secondary)
+        .listRowSeparator(.hidden)
+        .selectionDisabled()
+    }
+
+    private func delete(_ ids: Set<UUID>) {
+        appState.deleteFromHome(ids)
+        selectedIDs.subtract(ids)
+    }
+
+    private func copyAddresses(_ servers: [ServerProfile]) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(server.fullURLDisplay, forType: .string)
-        appState.showToast("已复制地址")
+        NSPasteboard.general.setString(servers.map(\.fullURLDisplay).joined(separator: "\n"), forType: .string)
+        appState.showToast(servers.count == 1 ? "已复制地址" : "已复制 \(servers.count) 个地址")
     }
 }
 
-// MARK: - 书签与历史通用列表行（原生隔行风格 + macOS 原生网络图标）
+// MARK: - 书签页底栏（新建 / 编辑 / 删除、书签数或回车目标）
+
+private struct BookmarksFooter: View {
+    @Environment(AppState.self) private var appState
+
+    @Binding var selectedIDs: Set<UUID>
+    let enterHint: String?
+
+    /// 只选中一项时才可编辑
+    private var singleID: UUID? {
+        selectedIDs.count == 1 ? selectedIDs.first : nil
+    }
+
+    private var selectedBookmark: ServerProfile? {
+        appState.store.bookmarks.first { $0.id == singleID }
+    }
+
+    private var selectedHistory: ServerProfile? {
+        appState.store.history.first { $0.id == singleID }
+    }
+
+    private var statusText: String {
+        if selectedIDs.count > 1 { return "已选 \(selectedIDs.count) 项" }
+        return enterHint.map { "↩︎ 连接 \($0)" } ?? "\(appState.store.bookmarks.count) 个书签"
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button {
+                appState.editingBookmark = nil
+                appState.showBookmarkEditor = true
+            } label: {
+                Image(systemName: "plus")
+                    .frame(width: 26, height: 22)
+            }
+            .help("新建书签")
+            .accessibilityLabel("新建书签")
+
+            Button {
+                if let bookmark = selectedBookmark {
+                    appState.editingBookmark = bookmark
+                    appState.showBookmarkEditor = true
+                } else if let recent = selectedHistory {
+                    var copy = recent
+                    copy.id = UUID()
+                    appState.editingBookmark = copy
+                    appState.showBookmarkEditor = true
+                }
+            } label: {
+                Image(systemName: "pencil")
+                    .frame(width: 26, height: 22)
+            }
+            .disabled(singleID == nil)
+            .help(selectedBookmark != nil ? "编辑书签" : "编辑并存为书签")
+            .accessibilityLabel("编辑书签")
+
+            Button {
+                appState.deleteFromHome(selectedIDs)
+                selectedIDs = []
+            } label: {
+                Image(systemName: "minus")
+                    .frame(width: 26, height: 22)
+            }
+            .disabled(selectedIDs.isEmpty)
+            .help(selectedIDs.count > 1 ? "删除 \(selectedIDs.count) 项" : selectedBookmark != nil ? "删除书签" : "移除记录")
+            .accessibilityLabel("删除")
+
+            Spacer()
+
+            Text(statusText)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .buttonStyle(.borderless)
+        .padding(.leading, 12)
+        .padding(.trailing, 20)
+        .frame(height: 34)
+    }
+}
+
+// MARK: - 书签与历史通用列表行
 
 private struct ServerListRow: View {
     let server: ServerProfile
 
-    private static let nativeNetworkIcon: NSImage = {
-        let raw = NSImage(named: NSImage.networkName) ?? NSWorkspace.shared.icon(for: .folder)
-        let copy = (raw.copy() as? NSImage) ?? raw
-        copy.size = NSSize(width: 22, height: 22)
-        return copy
-    }()
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "server.rack")
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(server.displayName)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+
+                Text(server.useAuth ? "\(server.fullURLDisplay) · \(server.username)" : server.fullURLDisplay)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            EnvironmentTag(environment: server.environment)
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+// MARK: - 浏览页标题下的路径（可点击返回上级）
+
+private struct BreadcrumbBar: View {
+    @Environment(AppState.self) private var appState
+    let server: ServerProfile
+    let isNarrow: Bool
+
+    var body: some View {
+        // 只留根目录和当前目录，中间目录收进「…」菜单，避免把工具栏按钮挤掉
+        let folders = Array(appState.breadcrumbs.dropFirst())
+        let tail = Array(folders.suffix(1))
+        let hidden = Array(folders.dropLast())
+
+        // 没有昵称时标题已是主机名：在根目录不再重复显示，进入子目录后才给出返回入口
+        let titleIsHost = server.displayName == server.hostDisplay
+
+        HStack(spacing: 3) {
+            if !titleIsHost || !folders.isEmpty {
+                crumb(title: titleIsHost ? "根目录" : server.hostDisplay, path: "/")
+            }
+            if !hidden.isEmpty {
+                separator
+                Menu("…") {
+                    ForEach(hidden, id: \.path) { item in
+                        Button(item.title) { appState.navigate(to: item.path) }
+                    }
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+            ForEach(tail, id: \.path) { item in
+                separator
+                crumb(title: item.title, path: item.path)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+
+    private var separator: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func crumb(title: String, path: String) -> some View {
+        let maxWidth: CGFloat = (path == "/" ? 84 : 56) + (isNarrow ? 0 : 30)
+        let shortTitle = title.middleTruncated(toWidth: maxWidth, style: .callout)
+        if path == appState.currentPath {
+            Text(shortTitle)
+                .foregroundStyle(.primary)
+                .help(path)
+        } else {
+            Button(shortTitle) {
+                appState.navigate(to: path)
+            }
+            .buttonStyle(.plain)
+            .help(path)
+        }
+    }
+}
+
+// MARK: - 浏览页底栏（项目数、折叠目录、连接是否加密）
+
+private struct BrowserFooter: View {
+    @Environment(AppState.self) private var appState
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: Self.nativeNetworkIcon)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 22, height: 22)
-
-            VStack(alignment: .leading, spacing: 1.5) {
-                HStack(spacing: 6) {
-                    Text(server.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-
-                    if let color = server.environment.color {
-                        Text(server.environment.shortLabel)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(color)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    }
-                }
-
-                HStack(spacing: 5) {
-                    Text(server.fullURLDisplay)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if server.useAuth && !server.username.isEmpty {
-                        Text("·")
-                            .foregroundStyle(.tertiary)
-                        Text(server.username)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+            // 加载中或连接失败时还不知道数量，不显示「0 项」
+            if appState.errorMessage == nil && !(appState.isLoading && appState.rootItems.isEmpty) {
+                Text(
+                    appState.selectedItems.isEmpty
+                        ? "\(appState.rootItems.count) 项"
+                        : "\(appState.rootItems.count) 项 · 已选 \(appState.selectedItems.count) 项"
+                )
+                .monospacedDigit()
             }
 
-            Spacer(minLength: 4)
+            Spacer()
+
+            if !appState.expandedPaths.isEmpty {
+                Button {
+                    appState.collapseAllExpanded()
+                } label: {
+                    Image(systemName: "rectangle.compress.vertical")
+                }
+                .buttonStyle(.borderless)
+                .help("折叠全部展开目录 (⌥⌘E)")
+                .accessibilityLabel("折叠全部展开目录")
+            }
+
+            if let server = appState.connectedServer {
+                let isSecure = server.scheme == .https
+                Label(isSecure ? "HTTPS 已加密" : "HTTP 未加密", systemImage: isSecure ? "lock.fill" : "lock.open")
+            }
         }
-        .padding(.vertical, 2)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 20)
+        .frame(height: 34)
     }
 }
 
@@ -906,12 +1056,35 @@ private struct BrowserCanvasView: View {
                             .font(.callout.weight(.medium))
                             .foregroundStyle(.secondary)
                         Text("拖拽文件到此处或按 ⌘V 上传")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                     }
                     .allowsHitTesting(false)
                 }
+
+                if let target = appState.uploadDropTarget {
+                    uploadDropOverlay(target: target)
+                }
             }
         }
+    }
+
+    /// 从访达拖入文件时说明会传到哪里；目标是当前目录时整个列表加底色，是子文件夹时由系统高亮那一行
+    private func uploadDropOverlay(target: String) -> some View {
+        let name = target.split(separator: "/").last.map(String.init) ?? "根目录"
+        return Color.accentColor
+            .opacity(target == appState.currentPath ? 0.1 : 0)
+            .overlay(alignment: .bottom) {
+                Text("上传到「\(name)」")
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color.accentColor, in: Capsule())
+                    .padding(16)
+            }
+            .allowsHitTesting(false)
     }
 }

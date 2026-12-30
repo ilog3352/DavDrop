@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 原生多列可展开大纲表格（系统隔行底色、紧凑行高、表头右键选列、悬停自动展开、原地改名、表内拖拽移动/复制、⌘V 粘贴上传）
+/// 原生多列可展开大纲表格（表头右键选列、悬停自动展开、原地改名、表内拖拽移动/复制、⌘V 粘贴上传）
 struct OutlineFileTableView: NSViewRepresentable {
     let appState: AppState
     let treeRevision: Int
@@ -19,19 +19,20 @@ struct OutlineFileTableView: NSViewRepresentable {
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
-        scrollView.drawsBackground = true
+        // 透出窗口底色；系统列表自带底色在深色模式下会与底栏不一致
+        scrollView.drawsBackground = false
 
         let outlineView = DavOutlineView()
         outlineView.keyHandler = { [weak coordinator = context.coordinator] event in
             coordinator?.handleKeyDown(event) ?? false
         }
         outlineView.dragEndedHandler = { [weak coordinator = context.coordinator] in
-            coordinator?.cancelSpringLoadTimer()
+            coordinator?.endDragFeedback()
         }
-        outlineView.style = .plain
-        outlineView.usesAlternatingRowBackgroundColors = true
+        outlineView.style = .inset
+        outlineView.backgroundColor = .clear
         outlineView.selectionHighlightStyle = .regular
-        outlineView.rowHeight = 22
+        outlineView.rowHeight = 28
         outlineView.intercellSpacing = NSSize(width: 6, height: 0)
         outlineView.indentationPerLevel = 16
         outlineView.allowsMultipleSelection = true
@@ -190,6 +191,17 @@ struct OutlineFileTableView: NSViewRepresentable {
         var keyHandler: ((NSEvent) -> Bool)?
         var dragEndedHandler: (() -> Void)?
 
+        /// 没有横向滚动条，列总宽超出时收窄名称列，避免右侧列被裁掉
+        override func tile() {
+            super.tile()
+            guard let nameColumn = outlineTableColumn, let visibleWidth = enclosingScrollView?.contentView.bounds.width, visibleWidth > 0
+            else { return }
+            let fitted = max(nameColumn.minWidth, nameColumn.width - (frame.width - visibleWidth))
+            if fitted < nameColumn.width {
+                nameColumn.width = fitted
+            }
+        }
+
         override func keyDown(with event: NSEvent) {
             if let keyHandler, keyHandler(event) {
                 return
@@ -202,9 +214,9 @@ struct OutlineFileTableView: NSViewRepresentable {
             super.draggingExited(sender)
         }
 
+        /// 不能调用 super：NSOutlineView 没有实现这个可选方法，调用会抛异常导致闪退
         override func draggingEnded(_ sender: any NSDraggingInfo) {
             dragEndedHandler?()
-            super.draggingEnded(sender)
         }
     }
 
@@ -487,8 +499,7 @@ struct OutlineFileTableView: NSViewRepresentable {
                     id: "SizeCell",
                     text: remote.formattedSize,
                     alignment: .right,
-                    monospacedDigits: true,
-                    secondary: false
+                    monospacedDigits: true
                 )
 
             case ColumnID.date:
@@ -497,8 +508,7 @@ struct OutlineFileTableView: NSViewRepresentable {
                     id: "DateCell",
                     text: remote.formattedDate,
                     alignment: .left,
-                    monospacedDigits: true,
-                    secondary: false
+                    monospacedDigits: true
                 )
 
             case ColumnID.kind:
@@ -507,8 +517,7 @@ struct OutlineFileTableView: NSViewRepresentable {
                     id: "KindCell",
                     text: FileIconCache.shared.kindDescription(for: remote),
                     alignment: .left,
-                    monospacedDigits: false,
-                    secondary: true
+                    monospacedDigits: false
                 )
 
             default:
@@ -521,8 +530,7 @@ struct OutlineFileTableView: NSViewRepresentable {
             id: String,
             text: String,
             alignment: NSTextAlignment,
-            monospacedDigits: Bool,
-            secondary: Bool
+            monospacedDigits: Bool
         ) -> NSTableCellView {
             let identifier = NSUserInterfaceItemIdentifier(id)
             let cell = (outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView) ?? {
@@ -531,9 +539,9 @@ struct OutlineFileTableView: NSViewRepresentable {
                 let label = NSTextField(labelWithString: "")
                 label.translatesAutoresizingMaskIntoConstraints = false
                 label.font = monospacedDigits
-                    ? .monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-                    : .systemFont(ofSize: 12.5)
-                label.textColor = secondary ? .secondaryLabelColor : .labelColor
+                    ? .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+                    : .systemFont(ofSize: 12)
+                label.textColor = .secondaryLabelColor
                 label.alignment = alignment
                 label.lineBreakMode = .byTruncatingTail
                 view.addSubview(label)
@@ -655,7 +663,8 @@ struct OutlineFileTableView: NSViewRepresentable {
         }
 
         func handleKeyDown(_ event: NSEvent) -> Bool {
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // 只比较修饰键：方向键事件自带 function / numericPad 标记，按全部标记比较永远不等于 .command
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
             // ⌘⌫ 删除选中项
             if flags == .command && event.keyCode == 51 {
@@ -693,7 +702,13 @@ struct OutlineFileTableView: NSViewRepresentable {
 
         // MARK: 原生拖拽（外部文件上传 + 内部移动/复制 + 悬停 0.6s 自动展开文件夹）
 
-        func cancelSpringLoadTimer() {
+        /// 拖拽离开列表或结束时，收起自动展开计时与上传目标提示
+        func endDragFeedback() {
+            cancelSpringLoadTimer()
+            appState.uploadDropTarget = nil
+        }
+
+        private func cancelSpringLoadTimer() {
             springTask?.cancel()
             springTask = nil
             springHoverPath = nil
@@ -722,6 +737,12 @@ struct OutlineFileTableView: NSViewRepresentable {
             }
         }
 
+        /// 拖放目标目录：文件夹为其自身，文件为所在目录，空白处为当前目录
+        private func uploadDirectory(for item: Any?) -> String {
+            guard let node = item as? OutlineNode else { return appState.currentPath }
+            return node.item.isDirectory ? node.item.path : node.item.parentPath
+        }
+
         func outlineView(
             _ outlineView: NSOutlineView,
             validateDrop info: any NSDraggingInfo,
@@ -736,8 +757,15 @@ struct OutlineFileTableView: NSViewRepresentable {
                 && pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
 
             guard isInternal || isExternalFiles else {
-                cancelSpringLoadTimer()
+                endDragFeedback()
                 return []
+            }
+
+            if isExternalFiles {
+                let target = uploadDirectory(for: item)
+                if appState.uploadDropTarget != target {
+                    appState.uploadDropTarget = target
+                }
             }
 
             if let node = item as? OutlineNode {
@@ -766,15 +794,9 @@ struct OutlineFileTableView: NSViewRepresentable {
             item: Any?,
             childIndex index: Int
         ) -> Bool {
-            cancelSpringLoadTimer()
+            endDragFeedback()
             let pasteboard = info.draggingPasteboard
-
-            let targetDir: String
-            if let node = item as? OutlineNode {
-                targetDir = node.item.isDirectory ? node.item.path : node.item.parentPath
-            } else {
-                targetDir = appState.currentPath
-            }
+            let targetDir = uploadDirectory(for: item)
 
             // 1. 表内远程条目拖拽移动或按住 Option 复制
             if let pbItems = pasteboard.pasteboardItems {

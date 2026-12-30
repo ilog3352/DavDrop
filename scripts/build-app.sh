@@ -10,7 +10,8 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
 cd "${ROOT_DIR}"
 
-SWIFT_FLAGS=()
+# 命令行工具链会把 SDK 版本记成最低系统版本，系统会因此套用旧版外观；这里写入实际 SDK 版本
+SWIFT_FLAGS=(-Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$(xcrun --show-sdk-version)")
 SWIFTUI_MACROS_PLUGIN="/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib"
 if [[ -f "${SWIFTUI_MACROS_PLUGIN}" ]]; then
   SWIFT_FLAGS+=(-Xswiftc -load-plugin-library -Xswiftc "${SWIFTUI_MACROS_PLUGIN}")
@@ -148,9 +149,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
     <key>LSMinimumSystemVersion</key>

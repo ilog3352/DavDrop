@@ -52,9 +52,11 @@ final class AppState {
     var operationError: String?
     var toast: ToastMessage?
 
+    /// 从访达拖入文件时，松手后会上传到的目录；没有拖入时为 nil
+    var uploadDropTarget: String?
+
     // MARK: - 传输队列状态
     var batches: [TransferBatch] = []
-    var isTransferExpanded: Bool = false
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
     private var toastTask: Task<Void, Never>?
     /// 登录框提交后暂存的待写入凭证：仅在登录验证成功后再落盘钥匙串与书签，避免输错密码覆盖原密码
@@ -222,13 +224,31 @@ final class AppState {
         connect(to: profile, password: password, savePasswordToKeychain: false)
     }
 
-    /// 删除书签后给出可撤销提示，撤销时放回原位置并恢复钥匙串密码
-    func deleteBookmark(_ bookmark: ServerProfile) {
-        guard let index = store.bookmarks.firstIndex(where: { $0.id == bookmark.id }) else { return }
-        let password = bookmark.useAuth ? KeychainStore.loadPassword(for: bookmark.id) : nil
-        store.deleteBookmark(bookmark)
-        showToast("已删除书签「\(bookmark.displayName)」", actionTitle: "撤销") { [weak self] in
-            self?.store.restoreBookmark(bookmark, at: index, password: password)
+    /// 删除首页选中的书签与最近记录，并给出可撤销提示；撤销时全部放回原位置并恢复钥匙串密码
+    func deleteFromHome(_ ids: Set<UUID>) {
+        typealias Removed = (index: Int, profile: ServerProfile, password: String?)
+        func matching(_ list: [ServerProfile], excluding excluded: Set<UUID> = []) -> [Removed] {
+            list.enumerated()
+                .filter { ids.contains($0.element.id) && !excluded.contains($0.element.id) }
+                .map { ($0.offset, $0.element, $0.element.useAuth ? KeychainStore.loadPassword(for: $0.element.id) : nil) }
+        }
+        let bookmarks = matching(store.bookmarks)
+        // 最近记录可能与书签同 ID，此时选中的是书签，记录保留
+        let history = matching(store.history, excluding: Set(bookmarks.map(\.profile.id)))
+        let count = bookmarks.count + history.count
+        guard let first = bookmarks.first ?? history.first else { return }
+
+        history.forEach { store.removeHistoryItem($0.profile) }
+        bookmarks.forEach { store.deleteBookmark($0.profile) }
+
+        showToast(count == 1 ? "已删除「\(first.profile.displayName)」" : "已删除 \(count) 项", actionTitle: "撤销") { [weak self] in
+            // 按原顺序从前往后插回，位置才能对上
+            for entry in bookmarks {
+                self?.store.restoreBookmark(entry.profile, at: entry.index, password: entry.password)
+            }
+            for entry in history {
+                self?.store.restoreHistoryItem(entry.profile, at: entry.index, password: entry.password)
+            }
         }
     }
 
@@ -626,7 +646,6 @@ final class AppState {
             title: title
         )
         batches.insert(batch, at: 0)
-        isTransferExpanded = true
 
         let batchId = batch.id
         let task = Task {
@@ -1089,9 +1108,6 @@ final class AppState {
 
     func clearFinishedBatches() {
         batches.removeAll { !$0.isActive }
-        if batches.isEmpty {
-            isTransferExpanded = false
-        }
     }
 
     // MARK: - 下载
@@ -1156,7 +1172,6 @@ final class AppState {
         )
         batch.revealURL = revealURL
         batches.insert(batch, at: 0)
-        isTransferExpanded = true
 
         let batchId = batch.id
         let task = Task {

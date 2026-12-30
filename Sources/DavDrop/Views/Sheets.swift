@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 打开连接与书签编辑共用的连接参数表单（协议下拉、标签右对齐表单、粘贴完整地址自动拆分）
+/// 打开连接与书签编辑共用的连接参数表单（系统分组表单、粘贴完整地址自动拆分）
 private struct ConnectionFormFields: View {
     @Binding var scheme: WebDAVScheme
     @Binding var host: String
@@ -10,127 +10,66 @@ private struct ConnectionFormFields: View {
     @Binding var password: String
     @Binding var path: String
     @Binding var environment: ServerEnvironment
+    @Binding var saveToKeychain: Bool
 
     /// 书签编辑额外项（打开连接弹窗时为 nil）
     var nickname: Binding<String>? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Picker("", selection: $scheme) {
-                ForEach(WebDAVScheme.allCases) { item in
-                    Label(item.label, systemImage: item == .https ? "lock.icloud" : "externaldrive")
-                        .tag(item)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(maxWidth: .infinity)
-            .onChange(of: scheme) { oldScheme, newScheme in
-                let trimmedPort = portText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmedPort.isEmpty || trimmedPort == String(oldScheme.defaultPort) {
-                    portText = String(newScheme.defaultPort)
-                }
-            }
-
-            GroupBox {
-                Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 10) {
-                    if let nickname {
-                        GridRow {
-                            Text("昵称:")
-                                .fixedSize()
-                            TextField("选填", text: nickname)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: .infinity)
-                                .gridColumnAlignment(.leading)
-                        }
+        Form {
+            Section {
+                TextField("服务器", text: $host, prompt: Text("地址，可粘贴完整 URL"))
+                    .onChange(of: host) { oldValue, newValue in
+                        tryAutoParsePastedURL(oldValue: oldValue, newValue: newValue)
                     }
 
-                    GridRow {
-                        Text("环境:")
-                            .fixedSize()
-                        Picker("", selection: $environment) {
-                            ForEach(ServerEnvironment.allCases) { env in
-                                Text(env.shortLabel).tag(env)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .gridColumnAlignment(.leading)
-                    }
-
-                    GridRow {
-                        Text("服务器:")
-                            .fixedSize()
-                        HStack(spacing: 6) {
-                            TextField("服务器地址，可粘贴完整 URL", text: $host)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: .infinity)
-                                .onChange(of: host) { oldValue, newValue in
-                                    tryAutoParsePastedURL(oldValue: oldValue, newValue: newValue)
-                                }
-
-                            if scheme == .http {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.yellow)
-                                    .help("连接未加密（HTTP），传输内容不会加密")
-                                    .accessibilityLabel("连接未加密警告")
-                            }
-
-                            Text("端口:")
-                                .fixedSize()
-                            TextField("", text: $portText)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 60)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .gridColumnAlignment(.leading)
-                    }
-
-                    GridRow {
-                        Text("用户名:")
-                            .fixedSize()
-                        TextField("用户名", text: $username)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: .infinity)
-                            .disabled(anonymous)
-                            .gridColumnAlignment(.leading)
-                    }
-
-                    GridRow {
-                        Color.clear
-                            .gridCellUnsizedAxes([.horizontal, .vertical])
-                        Toggle("匿名登录", isOn: $anonymous)
-                            .toggleStyle(.checkbox)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .gridColumnAlignment(.leading)
-                    }
-
-                    GridRow {
-                        Text("密码:")
-                            .fixedSize()
-                        SecureField("密码", text: $password)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: .infinity)
-                            .disabled(anonymous)
-                            .gridColumnAlignment(.leading)
-                    }
-
-                    GridRow {
-                        Text("路径:")
-                            .fixedSize()
-                        TextField("文件夹", text: $path)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: .infinity)
-                            .gridColumnAlignment(.leading)
+                Picker("协议", selection: $scheme) {
+                    ForEach(WebDAVScheme.allCases) { item in
+                        Text(item.label).tag(item)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .onChange(of: scheme) { oldScheme, newScheme in
+                    let trimmedPort = portText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedPort.isEmpty || trimmedPort == String(oldScheme.defaultPort) {
+                        portText = String(newScheme.defaultPort)
+                    }
+                }
+
+                TextField("端口", text: $portText)
+                TextField("路径", text: $path, prompt: Text("/"))
+            } footer: {
+                if scheme == .http {
+                    Label("HTTP 连接不加密，密码和文件可能被截获", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .frame(maxWidth: .infinity)
+
+            Section {
+                Toggle("匿名登录", isOn: $anonymous)
+                if !anonymous {
+                    TextField("用户名", text: $username)
+                    SecureField("密码", text: $password)
+                    Toggle("保存到钥匙串", isOn: $saveToKeychain)
+                }
+            }
+
+            Section {
+                if let nickname {
+                    TextField("昵称", text: nickname, prompt: Text("选填"))
+                }
+                Picker("环境", selection: $environment) {
+                    ForEach(ServerEnvironment.allCases) { env in
+                        Text(env.shortLabel).tag(env)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
         }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .scrollContentBackground(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// 粘贴完整 URL 时自动拆出协议、主机、端口、路径和用户名
@@ -259,32 +198,28 @@ struct OpenConnectionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                ConnectionFormFields(
-                    scheme: $scheme,
-                    host: $host,
-                    portText: $portText,
-                    username: $username,
-                    anonymous: $anonymous,
-                    password: $password,
-                    path: $path,
-                    environment: $environment
-                )
+            Text("打开连接")
+                .font(.headline)
+                .padding([.top, .horizontal], 20)
 
+            ConnectionFormFields(
+                scheme: $scheme,
+                host: $host,
+                portText: $portText,
+                username: $username,
+                anonymous: $anonymous,
+                password: $password,
+                path: $path,
+                environment: $environment,
+                saveToKeychain: $saveToKeychain
+            )
+
+            HStack(spacing: 10) {
                 if let validationError {
                     Text(validationError)
                         .font(.callout)
                         .foregroundStyle(.red)
                 }
-            }
-            .padding(18)
-
-            Divider()
-
-            HStack(spacing: 10) {
-                Toggle("添加到钥匙串", isOn: $saveToKeychain)
-                    .toggleStyle(.checkbox)
-                    .disabled(anonymous)
 
                 Spacer()
 
@@ -305,10 +240,9 @@ struct OpenConnectionSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canSubmit)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding([.bottom, .horizontal], 20)
         }
-        .frame(width: 480)
+        .frame(width: 440)
     }
 
     private func connectNow() {
@@ -379,36 +313,29 @@ struct BookmarkEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(editingBookmark == nil ? "新建书签" : "编辑书签")
-                    .font(.headline)
+            Text(editingBookmark == nil ? "新建书签" : "编辑书签")
+                .font(.headline)
+                .padding([.top, .horizontal], 20)
 
-                ConnectionFormFields(
-                    scheme: $scheme,
-                    host: $host,
-                    portText: $portText,
-                    username: $username,
-                    anonymous: $anonymous,
-                    password: $password,
-                    path: $path,
-                    environment: $environment,
-                    nickname: $nickname
-                )
+            ConnectionFormFields(
+                scheme: $scheme,
+                host: $host,
+                portText: $portText,
+                username: $username,
+                anonymous: $anonymous,
+                password: $password,
+                path: $path,
+                environment: $environment,
+                saveToKeychain: $saveToKeychain,
+                nickname: $nickname
+            )
 
+            HStack(spacing: 10) {
                 if let validationError {
                     Text(validationError)
                         .font(.callout)
                         .foregroundStyle(.red)
                 }
-            }
-            .padding(18)
-
-            Divider()
-
-            HStack(spacing: 10) {
-                Toggle("添加到钥匙串", isOn: $saveToKeychain)
-                    .toggleStyle(.checkbox)
-                    .disabled(anonymous)
 
                 Spacer()
 
@@ -424,10 +351,9 @@ struct BookmarkEditorSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canSubmit)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding([.bottom, .horizontal], 20)
         }
-        .frame(width: 480)
+        .frame(width: 440)
         .onAppear {
             if let item = editingBookmark {
                 scheme = item.scheme
