@@ -31,6 +31,7 @@ final class AppState {
     var viewMode: MainViewMode = .bookmarks
     var connectedServer: ServerProfile?
     private var transientPassword: String = ""
+    private var canBookmarkPassword = false
 
     var currentPath: String = "/"
     var childrenByPath: [String: [RemoteItem]] = [:]
@@ -59,13 +60,17 @@ final class AppState {
     var batches: [TransferBatch] = []
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
     private var toastTask: Task<Void, Never>?
-    /// 登录框提交后暂存的待写入凭证：仅在登录验证成功后再落盘钥匙串与书签，避免输错密码覆盖原密码
-    private var pendingCredentialSave: (profileID: UUID, signature: String, profile: ServerProfile, password: String)?
+    /// 当前连接待写入的记录与密码（nil 为不保存）：连接成功后才写入最近记录、钥匙串和书签，输错时不影响原来的
+    private var pendingRecord: (profile: ServerProfile, password: String?)?
 
     // MARK: - 弹窗状态
     var showOpenConnectionSheet: Bool = false
     var showBookmarkEditor: Bool = false
-    var editingBookmark: ServerProfile?
+    private(set) var editingBookmark: ServerProfile?
+    /// 由其他条目生成的新书签要带入的密码；编辑已有书签时为 nil，由编辑窗口读取
+    private(set) var editingPassword: String?
+    /// 当前窗口的撤销管理器，用于 ⌘Z 恢复删除的书签
+    @ObservationIgnored weak var undoManager: UndoManager?
     var showNewFolderSheet: Bool = false
     var newFolderTargetPath: String = "/"
     var pendingDeleteItems: [RemoteItem] = []
@@ -111,9 +116,7 @@ final class AppState {
     }
 
     private func currentPassword(for server: ServerProfile) -> String {
-        guard server.useAuth else { return "" }
-        if !transientPassword.isEmpty { return transientPassword }
-        return KeychainStore.loadPassword(for: server.id)
+        server.useAuth ? transientPassword : ""
     }
 
     func showToast(_ message: String, actionTitle: String? = nil, action: (@MainActor () -> Void)? = nil) {
@@ -145,11 +148,9 @@ final class AppState {
     func connect(to profile: ServerProfile, password: String? = nil, savePasswordToKeychain: Bool = true) {
         let sameServer = connectedServer?.connectionSignature == profile.connectionSignature
         connectedServer = profile
-        if let password {
-            transientPassword = password
-        } else {
-            transientPassword = profile.useAuth ? KeychainStore.loadPassword(for: profile.id) : ""
-        }
+        // 窗口只使用连接时取得的密码，其他窗口可能随后改掉这个 ID 对应的地址或账号。
+        transientPassword = password ?? (profile.useAuth ? KeychainStore.loadPassword(for: profile.id) : "")
+        canBookmarkPassword = password == nil
         viewMode = .browser
 
         if !sameServer {
@@ -162,11 +163,7 @@ final class AppState {
             operationError = nil
             treeRevision &+= 1
         }
-        if pendingCredentialSave?.signature != profile.connectionSignature {
-            pendingCredentialSave = nil
-        }
-
-        store.recordHistory(profile, password: savePasswordToKeychain ? password : nil)
+        pendingRecord = (profile, savePasswordToKeychain && password?.isEmpty == false ? password : nil)
         Task { await refresh() }
     }
 
@@ -175,9 +172,13 @@ final class AppState {
             showError("地址格式无效，请输入如 http://host:port/")
             return
         }
-        // 如果已有匹配书签，直接复用书签配置与已存凭证
-        if let existing = store.bookmarks.first(where: {
-            $0.scheme == parsed.scheme
+        // 已有匹配的书签或最近记录时，直接复用其配置与已存凭证；地址里写了别的用户名则不复用。
+        // 与书签同 ID 的最近记录可能是书签改地址前的，密码却是书签现在的，不能复用
+        let bookmarkIDs = Set(store.bookmarks.map(\.id))
+        let candidates = store.bookmarks + store.history.filter { !bookmarkIDs.contains($0.id) }
+        if let existing = candidates.first(where: {
+            (parsed.username == nil || parsed.username == $0.username)
+                && $0.scheme == parsed.scheme
                 && $0.host.caseInsensitiveCompare(parsed.host) == .orderedSame
                 && $0.port == parsed.port
                 && WebDAVClient.normalizeDirPath($0.initialPath) == parsed.path
@@ -201,6 +202,7 @@ final class AppState {
     func disconnect() {
         connectedServer = nil
         transientPassword = ""
+        canBookmarkPassword = false
         currentPath = "/"
         childrenByPath.removeAll()
         expandedPaths.removeAll()
@@ -208,7 +210,7 @@ final class AppState {
         selectedItems.removeAll()
         errorMessage = nil
         operationError = nil
-        pendingCredentialSave = nil
+        pendingRecord = nil
         viewMode = .bookmarks
         treeRevision &+= 1
     }
@@ -216,21 +218,25 @@ final class AppState {
     /// 登录框提交：用新账号密码重连；仅在连接验证成功后再写入钥匙串与更新书签
     func login(username: String, password: String, saveToKeychain: Bool) {
         guard var profile = connectedServer else { return }
+        // 书签还在才沿用 ID，登录成功后好更新它；已删除的还能撤销，沿用会让它恢复后配上新账号的密码
+        if !store.bookmarks.contains(where: { $0.id == profile.id }) {
+            profile.id = UUID()
+        }
         profile.useAuth = true
         profile.username = username
-        pendingCredentialSave = saveToKeychain
-            ? (profile.id, profile.connectionSignature, profile, password)
-            : nil
-        connect(to: profile, password: password, savePasswordToKeychain: false)
+        let reuseSaved = password.isEmpty && store.bookmarks.contains {
+            $0.id == profile.id && $0.connectionSignature == profile.connectionSignature
+        }
+        connect(to: profile, password: reuseSaved ? nil : password, savePasswordToKeychain: saveToKeychain)
     }
 
-    /// 删除首页选中的书签与最近记录，并给出可撤销提示；撤销时全部放回原位置并恢复钥匙串密码
+    /// 删除首页选中的书签与最近记录；可点提示里的「撤销」，也可用 ⌘Z 逐次撤销，全部放回原位置
     func deleteFromHome(_ ids: Set<UUID>) {
-        typealias Removed = (index: Int, profile: ServerProfile, password: String?)
+        typealias Removed = (index: Int, profile: ServerProfile)
         func matching(_ list: [ServerProfile], excluding excluded: Set<UUID> = []) -> [Removed] {
             list.enumerated()
                 .filter { ids.contains($0.element.id) && !excluded.contains($0.element.id) }
-                .map { ($0.offset, $0.element, $0.element.useAuth ? KeychainStore.loadPassword(for: $0.element.id) : nil) }
+                .map { ($0.offset, $0.element) }
         }
         let bookmarks = matching(store.bookmarks)
         // 最近记录可能与书签同 ID，此时选中的是书签，记录保留
@@ -241,15 +247,51 @@ final class AppState {
         history.forEach { store.removeHistoryItem($0.profile) }
         bookmarks.forEach { store.deleteBookmark($0.profile) }
 
-        showToast(count == 1 ? "已删除「\(first.profile.displayName)」" : "已删除 \(count) 项", actionTitle: "撤销") { [weak self] in
+        let subject = count == 1 ? "「\(first.profile.displayName)」" : " \(count) 项"
+        offerUndo(ofRemoving: subject) { store in
             // 按原顺序从前往后插回，位置才能对上
-            for entry in bookmarks {
-                self?.store.restoreBookmark(entry.profile, at: entry.index, password: entry.password)
-            }
-            for entry in history {
-                self?.store.restoreHistoryItem(entry.profile, at: entry.index, password: entry.password)
+            bookmarks.forEach { store.restoreBookmark($0.profile, at: $0.index) }
+            history.forEach { store.restoreHistoryItem($0.profile, at: $0.index) }
+        }
+    }
+
+    /// 清空最近记录，可撤销
+    func clearHistory() {
+        let removed = store.history
+        store.clearHistory()
+        offerUndo(ofRemoving: "最近记录") { store in
+            for (index, item) in removed.enumerated() {
+                store.restoreHistoryItem(item, at: index)
             }
         }
+    }
+
+    /// 提示已删除并登记撤销。每次删除单独登记，点提示里的「撤销」时只移除对应的那一步
+    private func offerUndo(ofRemoving subject: String, _ putBack: @escaping @MainActor (BookmarkStore) -> Void) {
+        let restore: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            putBack(store)
+            showToast("已恢复\(subject)")
+        }
+        let step = NSObject()
+        undoManager?.registerUndo(withTarget: step) { [step] _ in
+            _ = step
+            MainActor.assumeIsolated { restore() }
+        }
+        undoManager?.setActionName("删除\(subject)")
+        showToast("已删除\(subject)", actionTitle: "撤销") { [weak undoManager] in
+            undoManager?.removeAllActions(withTarget: step)
+            restore()
+        }
+    }
+
+    /// 打开书签编辑窗口。由最近记录或当前连接生成的书签用的是新 ID，密码要一并带入，否则会存成空密码
+    func openBookmarkEditor(_ profile: ServerProfile?, password: String? = nil) {
+        // 编辑窗口已打开时不换内容，否则正在填的表单会存到另一个书签上
+        guard !showBookmarkEditor else { return }
+        editingBookmark = profile
+        editingPassword = password
+        showBookmarkEditor = true
     }
 
     func bookmarkCurrentConnection() {
@@ -261,8 +303,7 @@ final class AppState {
         var copy = server
         copy.id = UUID()
         copy.initialPath = currentPath
-        editingBookmark = copy
-        showBookmarkEditor = true
+        openBookmarkEditor(copy, password: canBookmarkPassword ? transientPassword : "")
     }
 
     // MARK: - 目录导航与原地展开树
@@ -390,12 +431,13 @@ final class AppState {
         do {
             let fetchedRoot = try await client.listDirectory(server: server, password: password, path: rootPath)
             guard connectedServer?.connectionSignature == sig && currentPath == rootPath else { return }
-            if let pending = pendingCredentialSave, pending.signature == sig {
-                pendingCredentialSave = nil
-                if store.bookmarks.contains(where: { $0.id == pending.profileID }) {
-                    store.saveBookmark(pending.profile, password: pending.password)
-                }
-                store.recordHistory(pending.profile, password: pending.password)
+            // 只写入这次请求验证过的密码
+            if let pending = pendingRecord, pending.profile.connectionSignature == sig,
+               pending.password == nil || pending.password == password
+            {
+                pendingRecord = nil
+                connectedServer?.id = store.recordHistory(pending.profile, password: pending.password)
+                if pending.password != nil { canBookmarkPassword = true }
             }
             childrenByPath[rootPath] = fetchedRoot
             isLoading = false
@@ -425,9 +467,6 @@ final class AppState {
             }
         } catch {
             guard connectedServer?.connectionSignature == sig && currentPath == rootPath else { return }
-            if pendingCredentialSave?.signature == sig {
-                pendingCredentialSave = nil
-            }
             errorMessage = error.localizedDescription
             childrenByPath.removeValue(forKey: rootPath)
             isLoading = false

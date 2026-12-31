@@ -45,7 +45,7 @@ Drop your build folder on the window to upload it. Turn on Safe Replace to updat
 <img src="docs/images/bookmarks.png" width="720" alt="Bookmarks with environment tags">
 
 - Paste a URL and press Return to connect, or save it as a bookmark and drag to reorder.
-- Hold `⌘` or `⇧` to select several, then copy their addresses or delete them. Deleting can be undone.
+- Hold `⌘` or `⇧` to select several, then copy their addresses or delete them. Press `⌘Z` to undo a deletion.
 - Passwords are stored in the macOS Keychain.
 - Open more windows with `⌘N` to work on several servers at once.
 

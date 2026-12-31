@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.undoManager) private var undoManager
 
     /// 书签页搜索/快速连接输入框
     @State private var bookmarkQuery: String = ""
@@ -77,6 +78,9 @@ struct ContentView: View {
             toolbarContent
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: appState.toast)
+        .onChange(of: undoManager, initial: true) { _, manager in
+            appState.undoManager = manager
+        }
         .onChange(of: bookmarkQuery) { _, _ in
             selectedIDs = []
         }
@@ -110,7 +114,7 @@ struct ContentView: View {
             OpenConnectionSheet()
         }
         .sheet(isPresented: $state.showBookmarkEditor) {
-            BookmarkEditorSheet(editingBookmark: appState.editingBookmark)
+            BookmarkEditorSheet(editingBookmark: appState.editingBookmark, initialPassword: appState.editingPassword)
         }
         .sheet(isPresented: $state.showNewFolderSheet) {
             NewFolderSheet(parentPath: appState.newFolderTargetPath)
@@ -601,8 +605,14 @@ private struct BookmarksListView: View {
                         Section {
                             sectionTitle("最近") {
                                 Button("清空") {
-                                    selectedIDs.subtract(history.map(\.id))
-                                    appState.store.clearHistory()
+                                    let shown = Set(history.map(\.id))
+                                    selectedIDs.subtract(shown)
+                                    // 搜索时只清掉显示出来的记录
+                                    if isFiltering {
+                                        appState.deleteFromHome(shown)
+                                    } else {
+                                        appState.clearHistory()
+                                    }
                                 }
                                 .buttonStyle(.borderless)
                                 .controlSize(.small)
@@ -632,8 +642,7 @@ private struct BookmarksListView: View {
                                 appState.connect(to: server)
                             }
                             Button("编辑…") {
-                                appState.editingBookmark = server
-                                appState.showBookmarkEditor = true
+                                appState.openBookmarkEditor(server)
                             }
                             Button("复制地址") {
                                 copyAddresses([server])
@@ -743,8 +752,7 @@ private struct BookmarksFooter: View {
     var body: some View {
         HStack(spacing: 2) {
             Button {
-                appState.editingBookmark = nil
-                appState.showBookmarkEditor = true
+                appState.openBookmarkEditor(nil)
             } label: {
                 Image(systemName: "plus")
                     .frame(width: 26, height: 22)
@@ -754,13 +762,12 @@ private struct BookmarksFooter: View {
 
             Button {
                 if let bookmark = selectedBookmark {
-                    appState.editingBookmark = bookmark
-                    appState.showBookmarkEditor = true
+                    appState.openBookmarkEditor(bookmark)
                 } else if let recent = selectedHistory {
                     var copy = recent
                     copy.id = UUID()
-                    appState.editingBookmark = copy
-                    appState.showBookmarkEditor = true
+                    let password = recent.useAuth ? KeychainStore.loadPassword(for: recent.id) : ""
+                    appState.openBookmarkEditor(copy, password: password)
                 }
             } label: {
                 Image(systemName: "pencil")

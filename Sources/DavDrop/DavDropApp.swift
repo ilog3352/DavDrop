@@ -104,8 +104,7 @@ private struct DavDropMenuCommands: Commands {
             .disabled(session == nil)
 
             Button("新建书签...") {
-                session?.editingBookmark = nil
-                session?.showBookmarkEditor = true
+                session?.openBookmarkEditor(nil)
             }
             .disabled(session == nil)
 

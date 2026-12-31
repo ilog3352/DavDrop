@@ -294,6 +294,10 @@ struct BookmarkEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let editingBookmark: ServerProfile?
+    /// 由最近记录或当前连接生成书签时带入的密码；编辑已有书签时为 nil
+    let initialPassword: String?
+    /// 编辑已有书签时读到的密码，用来判断用户有没有改过
+    @State private var loadedPassword: String?
 
     @State private var scheme: WebDAVScheme = .http
     @State private var host: String = ""
@@ -363,7 +367,12 @@ struct BookmarkEditorSheet: View {
                 environment = item.environment
                 anonymous = !item.useAuth
                 username = item.username
-                password = item.useAuth ? KeychainStore.loadPassword(for: item.id) : ""
+                if let initialPassword {
+                    password = initialPassword
+                } else if item.useAuth {
+                    password = KeychainStore.loadPassword(for: item.id)
+                    loadedPassword = password
+                }
                 path = item.initialPath == "/" ? "" : item.initialPath
             }
         }
@@ -385,11 +394,20 @@ struct BookmarkEditorSheet: View {
             validationError = err.message
         case .success(let profile):
             validationError = nil
-            appState.store.saveBookmark(profile, password: (!anonymous && saveToKeychain) ? password : nil)
+            // 没改过密码就不写钥匙串：读取被拒绝时这里是空的，写回去会清掉原密码
+            let changedPassword = password == loadedPassword ? nil : password
+            // 不保存到钥匙串时存空密码，把以前存的也清掉
+            guard appState.store.saveBookmark(
+                profile, password: saveToKeychain ? changedPassword : "",
+                replacing: initialPassword == nil ? editingBookmark : nil, loadedPassword: loadedPassword
+            ) else {
+                validationError = "书签已更改或删除，请重新打开。"
+                return
+            }
             if appState.connectedServer?.id == profile.id {
                 appState.connect(
                     to: profile,
-                    password: anonymous ? "" : password,
+                    password: anonymous ? "" : (saveToKeychain ? changedPassword : password),
                     savePasswordToKeychain: !anonymous && saveToKeychain
                 )
             }
