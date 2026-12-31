@@ -8,7 +8,7 @@
 
 把构建产物拖进窗口就能上传；开启安全替换，全部传完才更新线上文件。
 
-[![下载](https://img.shields.io/github/v/release/ilog3352/DavDrop?label=%E4%B8%8B%E8%BD%BD&color=0a7aff)](https://github.com/ilog3352/DavDrop/releases/latest)
+[![下载](https://img.shields.io/github/v/release/hazyloop/DavDrop?label=%E4%B8%8B%E8%BD%BD&color=0a7aff)](https://github.com/hazyloop/DavDrop/releases/latest)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-555)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-555)
 [![MIT](https://img.shields.io/badge/license-MIT-555)](./LICENSE)
@@ -56,7 +56,7 @@
 
 ## 安装
 
-1. 在 [Releases](https://github.com/ilog3352/DavDrop/releases/latest) 下载最新的 zip，解压后把 `DavDrop.app` 拖进「应用程序」。
+1. 在 [Releases](https://github.com/hazyloop/DavDrop/releases/latest) 下载最新的 zip，解压后把 `DavDrop.app` 拖进「应用程序」。
 2. 第一次打开时，macOS 可能会提示无法验证开发者，因为应用还没有经过 Apple 公证。打开「系统设置 › 隐私与安全性」，在页面下方点「仍要打开」；或者在终端运行：
 
    ```bash
@@ -91,7 +91,7 @@
 需要安装 Xcode（Swift 6）。
 
 ```bash
-git clone https://github.com/ilog3352/DavDrop.git
+git clone https://github.com/hazyloop/DavDrop.git
 cd DavDrop
 bash scripts/build-app.sh
 ```
@@ -106,7 +106,7 @@ python3 scripts/test-webdav.py
 
 ## 反馈
 
-遇到问题或有想法，欢迎[提 Issue](https://github.com/ilog3352/DavDrop/issues)。如果它帮到了你，点个 Star 能让更多人看到它。
+遇到问题或有想法，欢迎[提 Issue](https://github.com/hazyloop/DavDrop/issues)。如果它帮到了你，点个 Star 能让更多人看到它。
 
 ## 许可
 

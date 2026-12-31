@@ -8,7 +8,7 @@
 
 Drop your build folder on the window to upload it. Turn on Safe Replace to update live files only after everything has arrived.
 
-[![Download](https://img.shields.io/github/v/release/ilog3352/DavDrop?label=download&color=0a7aff)](https://github.com/ilog3352/DavDrop/releases/latest)
+[![Download](https://img.shields.io/github/v/release/hazyloop/DavDrop?label=download&color=0a7aff)](https://github.com/hazyloop/DavDrop/releases/latest)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-555)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-555)
 [![MIT](https://img.shields.io/badge/license-MIT-555)](./LICENSE)
@@ -58,7 +58,7 @@ Drop your build folder on the window to upload it. Turn on Safe Replace to updat
 
 ## Install
 
-1. Download the latest zip from [Releases](https://github.com/ilog3352/DavDrop/releases/latest), unzip it, and drag `DavDrop.app` to Applications.
+1. Download the latest zip from [Releases](https://github.com/hazyloop/DavDrop/releases/latest), unzip it, and drag `DavDrop.app` to Applications.
 2. DavDrop is not notarized by Apple yet, so macOS may block the first launch. Open System Settings › Privacy & Security and click **Open Anyway** near the bottom, or run:
 
    ```bash
@@ -93,7 +93,7 @@ Requires macOS 14 or later on a Mac with Apple silicon.
 Requires Xcode with Swift 6.
 
 ```bash
-git clone https://github.com/ilog3352/DavDrop.git
+git clone https://github.com/hazyloop/DavDrop.git
 cd DavDrop
 bash scripts/build-app.sh
 ```
@@ -108,7 +108,7 @@ python3 scripts/test-webdav.py
 
 ## Feedback
 
-Found a problem or have an idea? [Open an issue](https://github.com/ilog3352/DavDrop/issues). If DavDrop helps you, a star helps others find it.
+Found a problem or have an idea? [Open an issue](https://github.com/hazyloop/DavDrop/issues). If DavDrop helps you, a star helps others find it.
 
 ## License
 
